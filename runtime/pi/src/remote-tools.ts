@@ -30,6 +30,13 @@ export function remotePath(input: string, scope: ToolScope, writable = false): s
   return mapped;
 }
 
+// Keep Pi's paths logical; Box's wire contract uses paths relative to its
+// configured WorkRoot. Version paths are already read-only Box aliases.
+function boxPath(path: string): string {
+  if (path === WORKSPACE_CWD) return '.';
+  return path.startsWith(`${WORKSPACE_CWD}/`) ? path.slice(WORKSPACE_CWD.length + 1) : path;
+}
+
 function limit(value: number | undefined, fallback = MAX_RESULTS): number {
   return Math.min(MAX_RESULTS, Math.max(1, Math.floor(value ?? fallback)));
 }
@@ -67,12 +74,12 @@ export function createRemoteTools(box: HttpBoxClient, scopeFor: (toolCallId: str
   const cwd = WORKSPACE_CWD;
   // Fresh operations per invocation carry the immutable run/tool scope across parallel codemode calls.
   const path = (input: string, scope: ToolScope, writable = false) => remotePath(input, scope, writable);
-  const read = (p: string, scope: ToolScope, signal?: AbortSignal) => box.file('read', { path: p }, scope, signal);
+  const read = (p: string, scope: ToolScope, signal?: AbortSignal) => box.file('read', { path: boxPath(p) }, scope, signal);
   const write = (p: string, content: string, scope: ToolScope, signal?: AbortSignal, expectedDigest?: string) => {
     if (Buffer.byteLength(content) > MAX_WRITE_BYTES) throw new Error('Box write exceeds size limit');
-    return box.file('write', { path: p, contentBase64: Buffer.from(content).toString('base64'), expectedDigest }, scope, signal, true).then(() => {});
+    return box.file('write', { path: boxPath(p), contentBase64: Buffer.from(content).toString('base64'), expectedDigest }, scope, signal, true).then(() => {});
   };
-  const stat = (p: string, scope: ToolScope, signal?: AbortSignal) => box.file('stat', { path: p }, scope, signal);
+  const stat = (p: string, scope: ToolScope, signal?: AbortSignal) => box.file('stat', { path: boxPath(p) }, scope, signal);
   const exists = async (p: string, scope: ToolScope, signal?: AbortSignal) => {
     try { await stat(p, scope, signal); return true; }
     catch (error) { if (error instanceof BoxError && error.status === 404) return false; throw error; }
@@ -85,7 +92,7 @@ export function createRemoteTools(box: HttpBoxClient, scopeFor: (toolCallId: str
         let data: Promise<Record<string, unknown>> | undefined;
         const fetchData = () => data ??= read(target, scope, signal);
         return createReadToolDefinition(cwd, { operations: {
-          access: () => box.file('access', { path: target }, scope, signal).then(() => {}),
+          access: () => box.file('access', { path: boxPath(target) }, scope, signal).then(() => {}),
           detectImageMimeType: async () => {
             const { mimeType } = await fetchData();
             return typeof mimeType === 'string' && /^image\/(jpeg|png|gif|webp|bmp)$/.test(mimeType) ? mimeType : undefined;
@@ -98,7 +105,7 @@ export function createRemoteTools(box: HttpBoxClient, scopeFor: (toolCallId: str
         const target = path(args.path, scope, true);
         if (Buffer.byteLength(args.content) > MAX_WRITE_BYTES) throw new Error('Box write exceeds size limit');
         return createWriteToolDefinition(cwd, { operations: {
-          mkdir: (dir) => box.file('mkdir', { path: path(dir, scope, true) }, scope, signal, true).then(() => {}),
+          mkdir: (dir) => box.file('mkdir', { path: boxPath(path(dir, scope, true)) }, scope, signal, true).then(() => {}),
           writeFile: (_p, content) => write(target, content, scope, signal),
         } }).execute(id, { ...args, path: target }, signal, update, ctx);
     }),
@@ -107,7 +114,7 @@ export function createRemoteTools(box: HttpBoxClient, scopeFor: (toolCallId: str
         const target = path(args.path, scope, true);
         let digest: string | undefined;
         return createEditToolDefinition(cwd, { operations: {
-          access: () => box.file('access', { path: target, writable: true }, scope, signal).then(() => {}),
+          access: () => box.file('access', { path: boxPath(target), writable: true }, scope, signal).then(() => {}),
           readFile: async () => {
             const data = fileBuffer(await read(target, scope, signal));
             digest = `sha256:${sha256(data)}`;
@@ -119,7 +126,7 @@ export function createRemoteTools(box: HttpBoxClient, scopeFor: (toolCallId: str
     withExecute(createBashToolDefinition(cwd, { exposeSessionEnvironment: false }), (id, args, signal, update, ctx) => {
         const scope = scopeFor(id);
         return createBashToolDefinition(cwd, { exposeSessionEnvironment: false, operations: {
-          exec: (command, _cwd, options) => box.execute({ ...options, command, cwd, timeoutSeconds: options.timeout }, scope),
+          exec: (command, _cwd, options) => box.execute({ ...options, command, cwd: boxPath(cwd), timeoutSeconds: options.timeout }, scope),
         } }).execute(id, args, signal, update, ctx);
     }),
     withExecute(createFindToolDefinition(cwd), async (id, args, signal, update, ctx) => {
@@ -129,7 +136,7 @@ export function createRemoteTools(box: HttpBoxClient, scopeFor: (toolCallId: str
       const result = await createFindToolDefinition(cwd, { operations: {
         exists: () => exists(target, scope, signal),
         glob: async (pattern, _cwd, { ignore, limit }) => {
-          const data = await box.file('glob', { pattern: pattern.replace(/^(?:\.\/)+/, ''), cwd: target, ignore,
+          const data = await box.file('glob', { pattern: pattern.replace(/^(?:\.\/)+/, ''), cwd: boxPath(target), ignore,
             limit: Math.min(MAX_RESULTS, limit) }, scope, signal);
           truncated = data.truncated === true;
           const paths = data.paths;
@@ -159,7 +166,7 @@ export function createRemoteTools(box: HttpBoxClient, scopeFor: (toolCallId: str
             return { isDirectory: () => dir };
           },
           readdir: async () => {
-            const data = await box.file('list', { path: target, limit: Math.min(MAX_RESULTS, max + 1) }, scope, signal);
+            const data = await box.file('list', { path: boxPath(target), limit: Math.min(MAX_RESULTS, max + 1) }, scope, signal);
             truncated = data.truncated === true;
             return listing(data.entries).map(({ name, dir }) => {
               if (dir !== undefined) known.set(posix.join(target, name), dir);
@@ -172,7 +179,7 @@ export function createRemoteTools(box: HttpBoxClient, scopeFor: (toolCallId: str
     withExecute(createGrepToolDefinition(cwd), async (id, args, signal) => {
         const scope = scopeFor(id);
         const target = path(args.path ?? '.', scope);
-        const result = await box.file('grep', { ...args, path: target, limit: limit(args.limit, 100),
+        const result = await box.file('grep', { ...args, path: boxPath(target), limit: limit(args.limit, 100),
           context: args.context === undefined ? undefined : Math.min(10, Math.max(0, Math.floor(args.context))) }, scope, signal);
         let raw = result.output ?? result.text;
         if (raw === undefined && Array.isArray(result.matches)) {

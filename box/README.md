@@ -28,8 +28,10 @@ curl -fsSN -H "Authorization: Bearer $A8S_BOX_TOKEN" \
   http://127.0.0.1:8091/v1/execute
 ```
 
-Listen defaults to `127.0.0.1:8091`; `--help` lists size, count and timeout
-flags. Roots must exist, be canonical absolute paths and not overlap; state
+Listen defaults to `127.0.0.1:8091`. For local tests, `--listen 127.0.0.1:0`
+selects a free port atomically; the bound address is reported on stdout as
+`a8s-box listening on <address>`. `--help` lists size, count and timeout flags.
+Roots must exist, be canonical absolute paths and not overlap; state
 must be a dedicated private directory (`0700`). Run a single Box per Workspace
 and reuse its state root across orderly restarts. An exclusive state-directory
 lease prevents two Box processes from opening the same receipt store.
@@ -152,8 +154,10 @@ instances (`session + agentVersion + server`); no implicit restart of an
 exited instance. A consumer must drain `Stdout` and must call `Stop` when it
 releases the handle; stderr is not relayed. The HTTP `/v1/mcp/stdio` bridge and
 credential resolver are intentionally absent. OCI/package-v2 integration,
-Binding/epoch fencing, activity/drain, receipt retention/GC, and end-to-end
-Harness/Platform integration are not implemented here.
+Binding/epoch fencing, activity/drain, receipt retention/GC, and integration
+with Platform provisioning are not implemented here. `pnpm test:local` in
+`runtime/pi` exercises this binary with the real Pi SDK Harness and a fake
+model stream.
 
 ```sh
 go test ./box/... ./cmd/a8s-box/...

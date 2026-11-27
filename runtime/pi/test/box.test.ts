@@ -22,7 +22,7 @@ test('all seven Pi tools use Box; edit CAS, path checks and scoped requests', as
   await call('write', { path: 'dir/test.txt', content: 'hello\n' });
   const edited = await call('edit', { path: '/workspace/dir/test.txt', edits: [{ oldText: 'hello', newText: 'there' }] });
   assert.match(JSON.stringify(edited.details), /there/);
-  assert.equal(box.files.get('/workspace/dir/test.txt'), 'there\n');
+  assert.equal(box.files.get('dir/test.txt'), 'there\n');
   assert.equal(box.calls.filter((c) => c.path.endsWith('/write')).at(-1)?.body.expectedDigest, `sha256:${sha256('hello\n')}`);
   assert.match(await text('find', { pattern: '*.txt', limit: 1000 }), /starter.txt/);
   assert.match(await text('ls', { limit: 1000 }), /src\//);
@@ -39,7 +39,7 @@ test('all seven Pi tools use Box; edit CAS, path checks and scoped requests', as
 
   await assert.rejects(call('write', { path: 'uncertain.txt', content: 'only once' }), /outcome is unknown/);
   assert.equal(unknown, 1);
-  assert.equal(box.calls.filter((c) => c.body.path === '/workspace/uncertain.txt').length, 1);
+  assert.equal(box.calls.filter((c) => c.body.path === 'uncertain.txt').length, 1);
   assert(box.calls.some((c) => c.body.path === `/agent/versions/${version.digest}/skills/review/SKILL.md`));
   for (const c of box.calls) {
     assert.equal(c.headers.authorization, `Bearer ${BOX_TOKEN}`);
@@ -50,7 +50,11 @@ test('all seven Pi tools use Box; edit CAS, path checks and scoped requests', as
     assert.equal(c.headers['x-a8s-agent-version-id'], 'v1');
     assert.match(String(c.headers['x-a8s-request-key']), /^[0-9a-f]{64}$/);
   }
-  assert.deepEqual(box.calls.find((c) => c.path === '/v1/execute')?.body.env, {});
+  const execute = box.calls.find((c) => c.path === '/v1/execute');
+  assert.deepEqual(execute?.body.env, {});
+  assert.equal(execute?.body.cwd, '.');
+  assert.equal(box.calls.find((c) => c.path === '/v1/files/glob')?.body.cwd, '.');
+  assert.equal(box.calls.find((c) => c.path === '/v1/files/list')?.body.path, '.');
 });
 
 test('execution disconnect queries original ID, and abort cancels only its execution', async (t) => {

@@ -12,7 +12,7 @@ export const BOX_TOKEN = 'fake-box-token';
 export const HARNESS_TOKEN = 'fake-harness-token';
 export const WS = 'workspace-one';
 
-export async function listen(t: TestContext, server: Server) {
+export async function listen(t: TestContext, server: Server, cleanup = (fn: () => Promise<void>) => t.after(fn)) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();
@@ -21,7 +21,7 @@ export async function listen(t: TestContext, server: Server) {
     server.close(() => resolve());
     server.closeAllConnections();
   });
-  t.after(close);
+  cleanup(close);
   return { endpoint: `http://127.0.0.1:${address.port}`, close };
 }
 
@@ -63,11 +63,12 @@ export function deferred() {
 
 export async function fakeBox(t: TestContext) {
   const calls: { path: string; body: Record<string, unknown>; headers: IncomingMessage['headers'] }[] = [];
-  const files = new Map([['/workspace/starter.txt', 'starter']]);
+  const files = new Map([['starter.txt', 'starter']]);
   const active = new Map<string, ServerResponse>();
   const executions = new Map<string, Record<string, unknown>>();
   const waiting = deferred();
   let rejectSync = false;
+  let invalidSyncReceipt = false;
   const server = createServer((req, res) => {
     void (async () => {
       const path = req.url!;
@@ -75,7 +76,12 @@ export async function fakeBox(t: TestContext) {
       calls.push({ path, body, headers: req.headers });
       if (req.headers.authorization !== `Bearer ${BOX_TOKEN}`) return json(res, {}, 401);
       if (path === '/healthz') return json(res, { status: 'ok' });
-      if (path === '/v1/versions/sync') return json(res, {}, rejectSync ? 503 : 200);
+      if (path === '/v1/versions/sync') {
+        if (rejectSync) return json(res, {}, 503);
+        if (invalidSyncReceipt) return json(res, {});
+        const { id, digest } = body.version as Version;
+        return json(res, { id, digest, status: 'available', path: `/agent/versions/${digest}` });
+      }
       if (path === '/v1/execute') {
         const id = String(body.executionId);
         res.writeHead(200, { 'content-type': 'application/x-ndjson' });
@@ -117,7 +123,7 @@ export async function fakeBox(t: TestContext) {
         case '/v1/files/write':
           if (body.expectedDigest && (current === undefined || `sha256:${sha256(current)}` !== body.expectedDigest)) return json(res, {}, 409);
           files.set(file, Buffer.from(String(body.contentBase64), 'base64').toString());
-          if (file.endsWith('/uncertain.txt')) return res.destroy();
+          if (file === 'uncertain.txt') return res.destroy();
           return json(res, {});
         case '/v1/files/access': return json(res, {}, current === undefined && !file.startsWith('/agent/versions/') ? 404 : 200);
         case '/v1/files/read': return json(res, { contentBase64: Buffer.from(current ?? 'skill payload').toString('base64') });
@@ -129,5 +135,8 @@ export async function fakeBox(t: TestContext) {
       }
     })().catch(() => { if (!res.destroyed && !res.headersSent) json(res, {}, 500); });
   });
-  return { ...await listen(t, server), calls, files, waiting: waiting.promise, setRejectSync: (reject: boolean) => { rejectSync = reject; } };
+  return { ...await listen(t, server), calls, files, waiting: waiting.promise,
+    setRejectSync: (reject: boolean) => { rejectSync = reject; },
+    setInvalidSyncReceipt: () => { invalidSyncReceipt = true; },
+  };
 }

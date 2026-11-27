@@ -3,13 +3,13 @@ import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createAssistantMessageEventStream, getCurrentTools, type AssistantMessage, type Context, type ToolCall } from '@earendil-works/pi-ai';
-import { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { getCurrentTools } from '@earendil-works/pi-ai';
 import { Harness } from '../src/harness.ts';
-import { offlineModelRuntime, openManager, piSessionFactory } from '../src/pi-session.ts';
+import { openManager } from '../src/pi-session.ts';
 import { logicalVersionRoot } from '../src/resources.ts';
 import { active } from '../src/protocol.ts';
 import { BOX_TOKEN, fakeBox, json, jsonBody, listen, materialize, roots, WS } from './fixture.ts';
+import { scriptedModel, tool } from './pi-model.ts';
 
 test('real Pi SDK: HTTP MCP, tool dispatch, versioned resources, and JSONL resume with a fake stream', async (t) => {
   const dirs = await roots(t);
@@ -39,42 +39,12 @@ test('real Pi SDK: HTTP MCP, tool dispatch, versioned resources, and JSONL resum
   await mkdir(join(old.sourcePath, '.pi', 'extensions'), { recursive: true });
   await writeFile(join(old.sourcePath, '.pi', 'extensions', 'ignored.js'), 'throw new Error("Do not load package extensions");');
 
-  const modelRuntime = await offlineModelRuntime();
-  const model = modelRuntime.getModel('openai', 'gpt-4.1-mini');
-  assert(model);
-  const captured: Context[] = [];
-  // Override only model auth/transport, not any Pi session, extension, or tool execution code.
-  t.mock.method(ModelRuntime.prototype, 'hasConfiguredAuth', () => true);
-  t.mock.method(modelRuntime, 'streamSimple', (_model: unknown, context: Context) => {
-    const call = captured.push(structuredClone(context));
-    const stream = createAssistantMessageEventStream();
-    let toolCall: ToolCall | undefined;
-    if (call === 1) toolCall = { type: 'toolCall', id: 'fixture-grep', name: 'grep', arguments: { pattern: 'starter' } };
-    if (call === 2) toolCall = { type: 'toolCall', id: 'fixture-mcp', name: 'mcp__docs__echo', arguments: {} };
-    const message: AssistantMessage = {
-      role: 'assistant', api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(),
-      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-      content: [], stopReason: 'pending',
-    };
-    queueMicrotask(() => {
-      stream.push({ type: 'start', partial: structuredClone(message) });
-      if (toolCall) {
-        message.content.push(toolCall);
-        stream.push({ type: 'toolcall_start', contentIndex: 0, partial: structuredClone(message) });
-        stream.push({ type: 'toolcall_end', contentIndex: 0, toolCall, partial: structuredClone(message) });
-      } else {
-        message.content.push({ type: 'text', text: 'fixture answer' });
-        stream.push({ type: 'text_start', contentIndex: 0, partial: structuredClone(message) });
-        stream.push({ type: 'text_delta', contentIndex: 0, delta: 'fixture answer', partial: structuredClone(message) });
-        stream.push({ type: 'text_end', contentIndex: 0, content: 'fixture answer', partial: structuredClone(message) });
-      }
-      message.stopReason = toolCall ? 'toolUse' : 'stop';
-      stream.push({ type: 'done', reason: message.stopReason, message });
-    });
-    return stream;
+  const { contexts: captured, sessionFactory } = await scriptedModel(t, (call) => {
+    if (call === 1) return tool('fixture-grep', 'grep', { pattern: 'starter' });
+    if (call === 2) return tool('fixture-mcp', 'mcp__docs__echo', {});
+    return 'fixture answer';
   });
-
-  const options = { ...dirs, mcpOrigins: new Set([mcp.endpoint]), sessionFactory: piSessionFactory(async () => ({ modelRuntime, model })) };
+  const options = { ...dirs, mcpOrigins: new Set([mcp.endpoint]), sessionFactory };
   const binding = { ...dirs, workspaceId: WS, box: { endpoint: box.endpoint, token: BOX_TOKEN } };
   const harness = new Harness(options);
   const prompt = (h: Harness, runId: string, text: string) => h.start({ workspaceId: WS, sessionId: 's1', runId, requestKey: runId, text });

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -72,8 +73,15 @@ func run(args []string) error {
 		Addr: *listen, Handler: handler, ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10,
 	}
+	listener, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	// Publish the actual address, including the kernel-selected port for :0.
+	fmt.Fprintln(os.Stdout, "a8s-box listening on", listener.Addr())
 	ended := make(chan error, 1)
-	go func() { ended <- server.ListenAndServe() }()
+	go func() { ended <- server.Serve(listener) }()
 	select {
 	case <-ctx.Done():
 		// End HTTP admission and transport without making any command depend

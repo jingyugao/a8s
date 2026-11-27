@@ -155,10 +155,14 @@ export class HttpBoxClient {
 
   async sync(version: Version): Promise<void> {
     const root = this.options.contentRoot;
-    await this.json('/v1/versions/sync', {
+    const receipt = await this.json('/v1/versions/sync', {
       workspaceId: this.options.workspaceId,
       version: root ? { ...version, sourcePath: `${root}/versions/${version.digest}` } : version,
     });
+    if (receipt.id !== version.id || receipt.digest !== version.digest || receipt.status !== 'available' ||
+        receipt.path !== `/agent/versions/${version.digest}`) {
+      throw new Error('Invalid Box version sync receipt');
+    }
   }
 
   async file(operation: string, body: object, scope: ToolScope, signal?: AbortSignal, mutation = false) {

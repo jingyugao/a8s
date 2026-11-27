@@ -74,8 +74,14 @@ test('HTTP identity, bounded paths/body, and immutable materialized versions', a
   await response(f.sync({ ...next, id: good.id }), 409);
   await response(f.create('../escape', good), 400);
   await response(f.create('s1', good), 200);
+  // A successful HTTP status alone must not publish a version.
+  const unacknowledged = await materialize(f.contentRoot, 'unacknowledged');
+  f.box.setInvalidSyncReceipt();
+  await response(f.sync(unacknowledged), 502);
+  assert(!f.harness.events(WS, 0, 100).events.some((e) => e.agentVersionId === unacknowledged.id));
   const accepted = await response<Run>(f.start('no-model', 'prompt'), 202);
   assert.equal(accepted.status, 'accepted');
+  assert.equal(accepted.agentVersionId, good.id);
   await until(() => f.harness.get('no-model').status === 'failed');
   assert.equal(f.harness.get('no-model').outcome?.code, 'PROMPT_OR_SESSION_FAILED');
   await response(f.request('/v1/workspaces/drain', { workspaceId: WS }), 200);

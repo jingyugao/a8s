@@ -9,6 +9,7 @@
     "start": "node dist/main.js",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test test/*.test.ts",
+    "test:local": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test test/box-local.e2e.ts",
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
