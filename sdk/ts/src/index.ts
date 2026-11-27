@@ -5,10 +5,13 @@ import {
   OperationStatus, type ErrorDetail, type Operation,
 } from "./gen/a8s/v1/control_pb.js";
 import { ExecutionService } from "./gen/a8s/execution/v1/execution_pb.js";
+import { ErrorDetailSchema as PlatformErrorDetailSchema, type ErrorDetail as PlatformErrorDetail } from "./gen/a8s/platform/v1/platform_pb.js";
+import { createPlatformClients, isPlatformMutation, isPlatformService } from "./platform.js";
 
 export * from "./gen/a8s/v1/control_pb.js";
 export * as execution from "./gen/a8s/execution/v1/execution_pb.js";
 export * as agentc from "./gen/a8s/agentc/v1/agentc_pb.js";
+export * as platform from "./gen/a8s/platform/v1/platform_pb.js";
 
 export interface ClientOptions {
   headers?: HeadersInit;
@@ -22,28 +25,38 @@ export class RequestError extends Error {
   readonly source?: string;
   readonly nativeCode?: string;
   readonly detail?: ErrorDetail;
+  readonly platformDetail?: PlatformErrorDetail;
   readonly requestKey?: string;
   readonly requestId?: string;
   readonly resourceId?: string;
   readonly operationId?: string;
   readonly outcomeUnknown: boolean;
 
-  constructor(cause: unknown, input: unknown, mutation = false) {
+  constructor(cause: unknown, input: unknown, mutation = false, platformRequest = false) {
     const error = ConnectError.from(cause);
-    const detail = error.findDetails(ErrorDetailSchema)[0];
-    super(detail?.message ?? error.rawMessage, { cause });
+    const detail = platformRequest ? undefined : error.findDetails(ErrorDetailSchema)[0];
+    const platformDetail = platformRequest ? error.findDetails(PlatformErrorDetailSchema)[0] : undefined;
+    super(detail?.message ?? platformDetail?.message ?? error.rawMessage, { cause });
     this.name = "RequestError";
     this.code = error.code;
-    this.category = error.metadata.get("a8s-error-code") ?? (detail ? ErrorCategory[detail.category] : undefined);
+    this.category = error.metadata.get("a8s-error-code") ?? platformDetail?.code ?? (detail ? ErrorCategory[detail.category] : undefined);
     this.source = error.metadata.get("a8s-error-source") ?? detail?.source;
     this.nativeCode = error.metadata.get("a8s-native-code") ?? detail?.code;
     this.detail = detail;
-    const request = input as { requestKey?: string; id?: string; requestId?: string; agentc?: { id?: string }; runtimeRevision?: { id?: string } };
+    this.platformDetail = platformDetail;
+    const request = input as {
+      requestKey?: string; id?: string; requestId?: string;
+      agentId?: string; workspaceId?: string; sessionId?: string; runId?: string;
+      target?: { case?: string; value?: string };
+      agentc?: { id?: string }; runtimeRevision?: { id?: string };
+    };
     this.requestKey = request.requestKey;
     this.requestId = error.metadata.get("a8s-request-id") ?? request.requestId;
-    this.resourceId = request.id ?? request.agentc?.id ?? request.runtimeRevision?.id;
+    this.resourceId = platformRequest
+      ? (request.runId || request.sessionId || request.workspaceId || request.agentId || request.target?.value || undefined)
+      : request.id ?? request.agentc?.id ?? request.runtimeRevision?.id;
     this.operationId = detail?.operationId;
-    this.outcomeUnknown = detail?.category === ErrorCategory.OUTCOME_UNKNOWN || this.category === "OutcomeUnknown" ||
+    this.outcomeUnknown = detail?.category === ErrorCategory.OUTCOME_UNKNOWN || this.category === "OutcomeUnknown" || (platformRequest && this.category === "outcome_unknown") ||
       (mutation && [Code.DeadlineExceeded, Code.Canceled, Code.Unavailable, Code.Unknown].includes(error.code));
   }
 }
@@ -93,7 +106,10 @@ export function createA8sClient(transport: Transport, options: ClientOptions = {
     async unary(method, signal, timeoutMs, header, input, contextValues) {
       try {
         return await transport.unary(method, signal, Math.min(timeoutMs ?? timeout, timeout), headers(header), input, contextValues);
-      } catch (error) { throw new RequestError(error, input, mutations.has(method.name)); }
+      } catch (error) {
+        const platformRequest = isPlatformService(method.parent);
+        throw new RequestError(error, input, platformRequest ? isPlatformMutation(method) : mutations.has(method.name), platformRequest);
+      }
     },
     stream(method, signal, timeoutMs, header, input, contextValues) {
       return transport.stream(method, signal, timeoutMs, headers(header), input, contextValues);
@@ -129,7 +145,7 @@ export function createA8sClient(transport: Transport, options: ClientOptions = {
       wait.signal?.removeEventListener("abort", abort);
     }
   }
-  return { control, execution, waitOperation };
+  return { control, execution, platform: createPlatformClients(bounded), waitOperation };
 }
 
 export type A8sClient = ReturnType<typeof createA8sClient>;

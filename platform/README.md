@@ -10,7 +10,7 @@ This package has no dependency on generated public contracts, Kubernetes, a regi
 4. Schedule `SyncEvents`/`ReconcileExecution` and `ReconcilePendingVersion` in the host. `GetRun`, `LookupRun` and `QueryEvents` only read storage. `RefreshRun` queries the original Harness by ID; a timeout or 404 is not evidence that it is safe to retry or rebind. `QueryEvents` supports an exclusive, Workspace-local cursor and optional Session or Run filter. The public adapter should encode the scope and stream identity in its opaque cursor, and use `Store.WorkspaceForSession` / `WorkspaceForRun` for ID-based lookup. Do not silently use a cursor from another scope.
 5. `SetWorkspaceDesiredState(Offline)` closes admission and drains a quiescent Workspace. It does not claim writer release, delete data, restart processes, or advance any epoch. `FinalizeLostBinding` is for a trusted observer with evidence that the original binding was lost; it quarantines the Workspace and finishes active Runs without redispatch. An ambiguous prepare/sync/drain remains blocked for external investigation.
 
-`platform/harnesshttp` implements the private bearer-authenticated HTTP adapter (including bounded reads and deadlines). `storage.PlatformMemory` implements the CAS contract in a single process; it and the loopback-only `a8s-platform` diagnostic command are for development. `storage/platform.sql` is the proposed durable schema, not a deployed migration or an implemented PostgreSQL backend.
+`platform/harnesshttp` implements the private bearer-authenticated HTTP adapter (including bounded reads and deadlines). `storage.PlatformMemory` implements the CAS contract in a single process. `storage/platform.sql` is the proposed durable schema, not a deployed migration or an implemented PostgreSQL backend.
 
 ```sh
 go test ./platform/... ./storage/... ./cmd/a8s-platform/...
@@ -18,4 +18,4 @@ go vet ./platform/... ./storage/... ./cmd/a8s-platform/...
 go run ./cmd/a8s-platform -listen 127.0.0.1:8091
 ```
 
-The debug command only exposes `GET /healthz` and `GET /debug/status` as JSON. Connect wiring, deployment, artifact integration, provisioning, durable production storage, automatic recovery/wake and controlled replacement are outside this package.
+The command mounts all four `a8s.platform.v1` Connect services and `GET /healthz`/`GET /debug/status`. It implicitly trusts only local callers, uses ephemeral in-memory storage and a process-local cursor key, and reports PostgreSQL, package verification and provisioning as **not configured**. Health is liveness, not infrastructure readiness. The default command cannot publish or provision and is not a production deployment. See [the Connect adapter](platformconnect/README.md) for host assembly and API limits.
