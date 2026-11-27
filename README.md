@@ -105,6 +105,12 @@ by process reclamation.
 | [API and SDKs](docs/api-and-sdk.md) | CLI, Go, TypeScript, request keys, and uncertain outcomes |
 | [Project status](docs/project-status.md) | Verified behavior and current limitations |
 | [Contributing](CONTRIBUTING.md) | Build and verification workflow |
+| [Pi hosting design](docs/pi-agent-hosting-plan.md) | Experimental single-Harness/single-Box Pi platform design |
+| [Pi module plan](docs/pi-module-plan.md) | Pi module boundaries and internal contracts |
+| [Pi implementation status](docs/pi-implementation-status.md) | Implemented P0/P1 behavior, verification, and remaining work |
+
+The Pi packages are an experimental parallel path. They do not change the
+supported Codex runtime status above and are not production-ready.
 
 ## License
 

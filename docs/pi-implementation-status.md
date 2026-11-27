@@ -1,0 +1,84 @@
+# Pi Agent hosting implementation status
+
+Status recorded on **2026-11-27**. This is an experimental P0/P1 implementation,
+not the supported Codex runtime described in the main project guides.
+
+## Scope implemented
+
+The new Pi path fixes `ServiceKind` to `pod`. One Workspace owns exactly one
+Harness binding and one Box binding. Multiple Sessions share that pair; one
+Session accepts at most one active or unresolved Run. There are no replicas,
+standbys, cross-instance takeover, or disaster-recovery claims.
+
+| Module | Implementation |
+| --- | --- |
+| `agentpkg/` | Validated `a8s.package/v2` source, normalized manifest and file digests, deterministic local OCI layout, verified read-only materialization |
+| `cmd/a8s-agent/` | Local `validate`, `build`, `inspect`, and `materialize` commands |
+| `runtime/pi/` | Pi SDK 1.6.1 Harness, multiple Sessions, asynchronous Runs, native JSONL persistence, durable Harness event journal, versioned resources and idle reload |
+| `box/` | Bearer-authenticated file/search/command API, execution receipts and cancellation, atomic writes, controlled MCP process manager |
+| `platform/` | Single-replica domain service, CAS Store, request replay/conflict handling, one-to-one Workspace bindings, content rollout and event reconciliation |
+| `platform/platformconnect/` | Public Connect adapter with scoped authorization, safe projections and opaque event cursors |
+| `sdk/ts/` | Namespaced Platform types and Agent/Workspace/Session/Run clients sharing bounded transport |
+
+Content activation materializes an immutable version before making it available.
+A Run keeps its AgentVersion. A busy Session reloads only after it settles;
+content activation does not replace the Box or advance its epoch.
+
+## Public RPC coverage
+
+Implemented using the current domain service:
+
+- Agent: `PublishAgent`, `GetAgent`, `ListAgentVersions`, `RollbackAgent`.
+- Workspace: `CreateWorkspace`, `GetWorkspace`, `ListWorkspaces`,
+  `UpdateWorkspaceAgent`, `SetWorkspaceDesiredState`.
+- Session: `CreateSession`, `GetSession`, `ListSessions`.
+- Run: `SendMessage`, `GetRun`, `LookupRun`, `CancelRun`, `SubscribeEvents`.
+
+`ReadSession`, `ForkSession`, `DeleteWorkspace`, and `RespondInteraction` pass
+authorization and then return `Unimplemented`. They are not partially simulated.
+
+The development server uses in-memory storage and loopback by default. The host
+must inject authorization, verified package resolution, exclusive binding
+reservation, and reconciliation scheduling. Internal endpoints and credentials
+must not be exposed in public resources.
+
+## Verification
+
+The merged tree passes:
+
+```sh
+make build
+make check
+make binaries
+buf lint
+pnpm --dir sdk/ts check
+pnpm --dir sdk/ts build
+node --test sdk/ts/test/*.test.mjs
+pnpm --dir runtime/pi typecheck
+pnpm --dir runtime/pi test
+pnpm --dir runtime/pi test:local
+pnpm --dir runtime/pi build
+```
+
+`test:local` builds and starts the real Go Box on a random loopback port and uses
+the real Pi SDK Harness with a fake model stream. It verifies all seven remote
+Workspace tools, command receipts/cancellation, file placement, and hot update
+from v1 to v2 while retaining Session history. It does not consume model tokens.
+
+## Remaining work
+
+- Production PostgreSQL Store driver and migration verification; the checked SQL
+  schema alone is not a durable running installation.
+- Kubernetes/Cellbox provisioning and exclusive storage wiring.
+- OCI fetching in Harness/Box and alignment of the Box-local materialization
+  manifest with `a8s.package/v2`.
+- Box stdio MCP streaming bridge and credential broker.
+- Box activity evidence, controlled Harness/Box replacement, scale-to-zero and
+  wake-on-input.
+- Public Session history/fork, Workspace deletion, and Interaction execution.
+- Retention/GC, production egress policy, quotas and deployment packaging.
+- CoCell adapter and legacy Codex migration.
+
+Do not represent the current P0/P1 path as production-ready or claim active Run
+recovery. Unexpected runtime loss still requires explicit reconstruction; unknown
+inputs and side-effecting tools are never automatically replayed.
