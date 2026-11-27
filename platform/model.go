@@ -55,6 +55,9 @@ func checkIDs(ids ...string) error {
 	return nil
 }
 
+// ValidateRequestKey checks the syntax before a host performs external work.
+func ValidateRequestKey(key string) error { return checkRequestKey(key) }
+
 func checkRequestKey(key string) error {
 	if strings.TrimSpace(key) == "" || len(key) > 256 || !utf8.ValidString(key) || strings.ContainsRune(key, 0) {
 		return fmt.Errorf("%w: request key must contain 1..256 bytes of nonblank UTF-8", ErrInvalid)
@@ -83,6 +86,14 @@ func (s SandboxSpec) Validate() error {
 		if checkIDs(k) != nil || strings.TrimSpace(v) == "" || len(v) > 128 || strings.ContainsAny(v, "\x00\r\n") || !utf8.ValidString(v) {
 			return fmt.Errorf("%w: invalid sandbox resource declaration", ErrInvalid)
 		}
+	}
+	return nil
+}
+
+// ValidatePackageIdentity checks reference and digest syntax, not package contents.
+func ValidatePackageIdentity(ref, packageDigest, manifestDigest string) error {
+	if !validReference(ref, packageDigest) || !digestPattern.MatchString(manifestDigest) {
+		return fmt.Errorf("%w: version requires a package reference and canonical SHA-256 digests", ErrInvalid)
 	}
 	return nil
 }
@@ -130,8 +141,8 @@ func (v AgentVersion) Validate() error {
 	if err := checkIDs(v.ID); err != nil {
 		return err
 	}
-	if !validReference(v.PackageRef, v.PackageDigest) || !digestPattern.MatchString(v.ManifestDigest) {
-		return fmt.Errorf("%w: version requires a package reference and canonical SHA-256 digests", ErrInvalid)
+	if err := ValidatePackageIdentity(v.PackageRef, v.PackageDigest, v.ManifestDigest); err != nil {
+		return err
 	}
 	if v.ModelPolicyRef != "" && checkIDs(v.ModelPolicyRef) != nil {
 		return fmt.Errorf("%w: invalid model policy reference", ErrInvalid)
