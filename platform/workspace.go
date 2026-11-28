@@ -132,10 +132,17 @@ func (s *Service) CreateWorkspace(ctx context.Context, req CreateWorkspaceReques
 			return Workspace{}, err
 		}
 		callErr := rt.Harness.Prepare(ctx, PrepareRequest{WorkspaceID: w.ID, Box: BoxConnection{Endpoint: w.Box.Endpoint, Token: rt.BoxToken, ID: w.Box.ID, Epoch: w.Box.Epoch}, ContentRoot: filepath.Clean(rt.ContentRoot), SessionRoot: filepath.Clean(rt.SessionRoot)})
+		baseline := uint64(0)
+		if callErr == nil {
+			// A fixed-binding smoke Platform may be recreated against an existing
+			// Harness journal. Historical Runs do not belong to the new Store, so
+			// begin at the committed cursor rather than importing unknown resources.
+			baseline, callErr = harnessEventCursor(ctx, rt.Harness, w.ID)
+		}
 		if callErr == nil {
 			callErr = rt.Harness.SyncVersion(ctx, w.ID, content)
 		}
-		return s.finishOperation(ctx, w.Key, op, callErr)
+		return s.finishOperation(ctx, w.Key, op, callErr, baseline)
 	}
 	return Workspace{}, ErrConflict
 }
@@ -150,6 +157,25 @@ func validRuntimeRoots(content, session string) bool {
 	base := string(filepath.Separator)
 	content, session = filepath.Clean(content), filepath.Clean(session)
 	return content != base && session != base && !inside(content, session) && !inside(session, content) && !inside("/workspace", content) && !inside("/workspace", session)
+}
+
+func harnessEventCursor(ctx context.Context, h Harness, workspaceID string) (uint64, error) {
+	var cursor uint64
+	for range 10_000 {
+		events, err := h.Events(ctx, workspaceID, cursor)
+		if err != nil {
+			return 0, err
+		}
+		if len(events) == 0 {
+			return cursor, nil
+		}
+		next := events[len(events)-1].ID
+		if next <= cursor {
+			return 0, ErrUnavailable
+		}
+		cursor = next
+	}
+	return 0, ErrUnavailable
 }
 
 func startOperation(st *WorkspaceState, kind OperationKind, version string) Operation {
@@ -180,7 +206,7 @@ func operationStatus(err error) OperationStatus {
 	return OperationUnknown
 }
 
-func (s *Service) finishOperation(ctx context.Context, key Key, op Operation, callErr error) (Workspace, error) {
+func (s *Service) finishOperation(ctx context.Context, key Key, op Operation, callErr error, eventBaseline ...uint64) (Workspace, error) {
 	ctx, cancel := s.writeContext(ctx)
 	defer cancel()
 	result := operationStatus(callErr)
@@ -193,6 +219,9 @@ func (s *Service) finishOperation(ctx context.Context, key Key, op Operation, ca
 		st.Operations[op.ID] = op
 		switch op.Kind {
 		case OperationPrepare:
+			if len(eventBaseline) != 0 {
+				st.HarnessAfter = eventBaseline[0]
+			}
 			w.Status = WorkspaceBlocked
 			if result == OperationSucceeded {
 				w.AvailableVersionID, w.Status = op.VersionID, WorkspaceReady

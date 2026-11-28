@@ -79,6 +79,13 @@ referenced without copying their values. The public Connect/SDK flow completed:
 4. Harness, Box and Platform remained single Running Pods with zero restarts;
    both immutable content versions and the Pi Session JSONL remained present.
 
+A separate `pi-chat` Deployment serves the generic Web demo in `web/pi-chat/`.
+A headless browser created a Session through the Web backend, sent a Workspace
+prompt, received streamed events, and completed with no browser errors. The real
+Agent created and read `/workspace/hello.txt`; Box contained `Hello Pi`. The UI
+supports Workspace/Session selection, new conversations, cancellation, usage,
+run failures, and SSE replay/reconnect. Platform credentials remain server-side.
+
 The scripts are `scripts/pi-smoke-build.sh`, `scripts/pi-smoke-deploy.sh`, and
 `scripts/pi-smoke-client.mjs`. They require an operator-supplied registry,
 namespace, immutable images, and existing secret references. This is recorded

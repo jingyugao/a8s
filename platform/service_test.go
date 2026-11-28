@@ -61,6 +61,7 @@ func setup(t *testing.T) (*p.Service, *storage.PlatformMemory, *harnessFake) {
 		prepare: func(context.Context, p.PrepareRequest) error { return nil },
 		sync:    func(context.Context, string, p.HarnessVersion) error { return nil },
 		create:  func(context.Context, string, string, p.HarnessVersion) error { return nil },
+		events:  func(context.Context, string, uint64) ([]p.HarnessEvent, error) { return nil, nil },
 	}
 	s, err := p.NewService(store, func(context.Context, p.Workspace) (p.Runtime, error) {
 		return p.Runtime{Harness: h, BoxToken: "local-test", ContentRoot: "/content", SessionRoot: "/sessions"}, nil
@@ -159,6 +160,29 @@ func TestPublicationReplayAndOneToOne(t *testing.T) {
 	}
 	if prepares != 1 {
 		t.Fatal("conflicting binding was dispatched")
+	}
+}
+
+func TestCreateWorkspaceUsesExistingHarnessCursor(t *testing.T) {
+	s, store, h := setup(t)
+	ctx := context.Background()
+	_, err := s.PublishAgent(ctx, publish("v1"))
+	must(t, err)
+	h.events = func(_ context.Context, _ string, after uint64) ([]p.HarnessEvent, error) {
+		if after == 0 {
+			return []p.HarnessEvent{{ID: 7, WorkspaceID: "dev", Type: "agent.version_activated", CreatedAt: time.Now()}}, nil
+		}
+		if after == 7 {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("unexpected cursor %d", after)
+	}
+	_, err = s.CreateWorkspace(ctx, workspace("dev"))
+	must(t, err)
+	state, err := store.LoadWorkspace(ctx, key("dev"))
+	must(t, err)
+	if state.HarnessAfter != 7 {
+		t.Fatalf("historical Harness cursor was not committed: %#v", state.HarnessAfter)
 	}
 }
 

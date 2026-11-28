@@ -69,6 +69,7 @@ test('real Pi SDK: HTTP MCP, tool dispatch, versioned resources, and JSONL resum
   assert(JSON.stringify(captured[0]).includes(`${logicalVersionRoot(old)}/skills/review/SKILL.md`));
   assert(!JSON.stringify(captured[0]).includes(old.sourcePath));
   assert(harness.events(WS, 0, 500).events.some((e) => e.type === 'message.delta' && e.payload.text === 'fixture answer'));
+  assert(harness.events(WS, 0, 500).events.some((e) => e.type === 'message.completed' && e.payload.role === 'user' && e.payload.text === 'Prompt body old: friend'));
 
   await harness.sync(WS, next);
   assert.equal(prompt(harness, 'r2', '/skill:review now').agentVersionId, 'next');

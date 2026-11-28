@@ -1,0 +1,38 @@
+# Pi Chat demo Web UI. Render image/namespace placeholders locally.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: pi-chat, namespace: ${A8S_NAMESPACE}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: pi-chat}}
+  template:
+    metadata: {labels: {app: pi-chat}}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: chat
+          image: ${CHAT_IMAGE}
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: HOST, value: 0.0.0.0}
+            - {name: PORT, value: "8080"}
+            - {name: A8S_ENDPOINT, value: http://pi-smoke-platform:8092}
+            - {name: A8S_TENANT, value: default}
+            - {name: A8S_PROJECT, value: pi-smoke}
+            - {name: A8S_WORKSPACE, value: pi-smoke}
+            - name: A8S_TOKEN
+              valueFrom: {secretKeyRef: {name: a8s-server, key: A8S_TOKEN}}
+          securityContext: {runAsUser: 10001, runAsGroup: 10001, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          readinessProbe: {httpGet: {path: /api/health, port: 8080}, periodSeconds: 2}
+          livenessProbe: {httpGet: {path: /api/health, port: 8080}, periodSeconds: 10}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 1, memory: 512Mi}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: pi-chat, namespace: ${A8S_NAMESPACE}}
+spec:
+  selector: {app: pi-chat}
+  ports: [{port: 8080, targetPort: 8080}]

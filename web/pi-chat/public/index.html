@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Pi Chat</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand"><span class="logo">π</span><div><strong>Pi Chat</strong><span>Agent workspace</span></div></div>
+      <label class="field">Workspace<select id="workspace"></select></label>
+      <button id="new-session" class="new-chat">＋ 新对话</button>
+      <div class="section-title">最近对话</div>
+      <div id="sessions" class="sessions"></div>
+      <div class="sidebar-footer"><span class="pi-dot"></span> Powered by Pi Agent</div>
+    </aside>
+    <main class="main">
+      <header class="topbar">
+        <div><h1 id="chat-title">新对话</h1><span id="version" class="version">Agent</span></div>
+        <div id="connection" class="connection"><span></span>连接中</div>
+      </header>
+      <section id="messages" class="messages">
+        <div id="welcome" class="welcome">
+          <div class="welcome-icon">π</div>
+          <h2>和你的 Agent 开始工作</h2>
+          <p>对话运行在远程 Pi Harness，工具操作由绑定的 Box 执行。</p>
+          <div class="suggestions">
+            <button data-prompt="介绍一下你自己，以及你当前可以使用的工具。">介绍你的能力</button>
+            <button data-prompt="在 Workspace 创建 hello.txt，内容为 Hello Pi，然后读取验证。">验证远程 Workspace</button>
+            <button data-prompt="你当前使用的是哪个 Agent 内容版本？">检查 Agent 版本</button>
+          </div>
+        </div>
+      </section>
+      <div id="activity" class="activity" hidden></div>
+      <footer class="composer-wrap">
+        <form id="composer" class="composer">
+          <textarea id="input" rows="1" placeholder="给 Agent 发送消息…  Enter 发送，Shift+Enter 换行"></textarea>
+          <button type="button" id="stop" class="stop" hidden>■</button>
+          <button type="submit" id="send" class="send" aria-label="发送">↑</button>
+        </form>
+        <div class="composer-meta"><span id="status">就绪</span><span id="usage"></span></div>
+      </footer>
+    </main>
+  </div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

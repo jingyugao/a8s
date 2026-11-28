@@ -34,3 +34,25 @@ runtime/pi/*
 !runtime/pi/tsconfig.build.json
 !runtime/pi/src/
 !runtime/pi/src/**
+
+# Pi Chat and its local SDK package.
+!sdk/
+sdk/*
+!sdk/ts/
+sdk/ts/*
+!sdk/ts/package.json
+!sdk/ts/pnpm-lock.yaml
+!sdk/ts/tsconfig.json
+!sdk/ts/src/
+!sdk/ts/src/**
+!web/
+web/*
+!web/pi-chat/
+web/pi-chat/*
+!web/pi-chat/package.json
+!web/pi-chat/pnpm-lock.yaml
+!web/pi-chat/tsconfig.json
+!web/pi-chat/src/
+!web/pi-chat/src/**
+!web/pi-chat/public/
+!web/pi-chat/public/**
