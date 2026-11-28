@@ -1,0 +1,527 @@
+syntax = "proto3";
+
+package a8s.platform.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/jingyugao/a8s/api/gen/a8s/platform/v1;platformv1";
+
+// IDs and idempotency keys are resolved only within the authorized scope.
+message Scope {
+  string tenant_id = 1;
+  string project_id = 2;
+}
+
+// Safe for persistence and public display; never contains credentials or raw
+// dependency errors.
+message ErrorDetail {
+  string code = 1;
+  string message = 2;
+}
+
+message SandboxSpec {
+  // The only supported kind is "pod" (also the default).
+  string service_kind = 1;
+  string image = 2;
+  map<string, string> resources = 3;
+}
+
+message Agent {
+  string id = 1;
+  string name = 2;
+  string desired_version_id = 3;
+  string default_workspace_id = 4;
+}
+
+// An immutable content version, distinct from Harness and Box releases.
+message AgentVersion {
+  string id = 1;
+  string agent_id = 2;
+  string package_ref = 3;
+  string package_digest = 4;
+  string manifest_digest = 5;
+  SandboxSpec sandbox_spec = 6;
+  string model_policy_ref = 7;
+  google.protobuf.Timestamp created_at = 8;
+}
+
+enum RolloutStatus {
+  ROLLOUT_STATUS_UNSPECIFIED = 0;
+  ROLLOUT_STATUS_PENDING = 1;
+  ROLLOUT_STATUS_AVAILABLE = 2;
+  ROLLOUT_STATUS_BLOCKED = 3;
+}
+
+service AgentService {
+  rpc PublishAgent(PublishAgentRequest) returns (PublishAgentResponse);
+  rpc GetAgent(GetAgentRequest) returns (GetAgentResponse);
+  rpc ListAgentVersions(ListAgentVersionsRequest) returns (ListAgentVersionsResponse);
+  rpc RollbackAgent(RollbackAgentRequest) returns (RollbackAgentResponse);
+}
+
+message PublishAgentRequest {
+  Scope scope = 1;
+  // Scoped logical name; creates the Agent if it does not exist.
+  string name = 2;
+  // Immutable package reference. These digests are verified by the platform.
+  // package_digest identifies the OCI manifest; manifest_digest identifies the
+  // normalized a8s.package/v2 manifest (OCI config).
+  string package_ref = 3;
+  string package_digest = 4;
+  string manifest_digest = 5;
+  string request_key = 6;
+  string model_policy_ref = 7;
+}
+message PublishAgentResponse {
+  Agent agent = 1;
+  AgentVersion version = 2;
+  RolloutStatus rollout_status = 3;
+}
+
+message GetAgentRequest {
+  Scope scope = 1;
+  oneof selector {
+    string agent_id = 2;
+    string name = 3;
+  }
+}
+message GetAgentResponse {
+  Agent agent = 1;
+}
+
+message ListAgentVersionsRequest {
+  Scope scope = 1;
+  string agent_id = 2;
+  int32 page_size = 3;
+  string page_token = 4;
+}
+message ListAgentVersionsResponse {
+  repeated AgentVersion versions = 1;
+  string next_page_token = 2;
+}
+
+// Reactivates an existing version without changing existing Run pins.
+message RollbackAgentRequest {
+  Scope scope = 1;
+  string agent_id = 2;
+  string version_id = 3;
+  string request_key = 4;
+}
+message RollbackAgentResponse {
+  Agent agent = 1;
+  AgentVersion version = 2;
+  RolloutStatus rollout_status = 3;
+}
+
+enum VersionPolicy {
+  VERSION_POLICY_UNSPECIFIED = 0;
+  VERSION_POLICY_FOLLOW_LATEST = 1;
+  VERSION_POLICY_FIXED = 2;
+}
+
+enum WorkspaceDesiredState {
+  WORKSPACE_DESIRED_STATE_UNSPECIFIED = 0;
+  WORKSPACE_DESIRED_STATE_ONLINE = 1;
+  WORKSPACE_DESIRED_STATE_OFFLINE = 2;
+}
+
+enum WorkspaceStatus {
+  WORKSPACE_STATUS_UNSPECIFIED = 0;
+  WORKSPACE_STATUS_CREATING = 1;
+  WORKSPACE_STATUS_READY = 2;
+  WORKSPACE_STATUS_DRAINING = 3;
+  WORKSPACE_STATUS_STOPPED = 4;
+  WORKSPACE_STATUS_IDLE = 5;
+  WORKSPACE_STATUS_UPGRADING = 6;
+  WORKSPACE_STATUS_BLOCKED = 7;
+  WORKSPACE_STATUS_DELETING = 8;
+}
+
+enum WorkspaceDataPolicy {
+  WORKSPACE_DATA_POLICY_UNSPECIFIED = 0;
+  WORKSPACE_DATA_POLICY_RETAIN = 1;
+  WORKSPACE_DATA_POLICY_DELETE = 2;
+}
+
+message Workspace {
+  string id = 1;
+  string name = 2;
+  string agent_id = 3;
+  VersionPolicy version_policy = 4;
+  string desired_version_id = 5;
+  string available_version_id = 6;
+  WorkspaceDesiredState desired_state = 7;
+  WorkspaceStatus status = 8;
+  // One Harness and one Box at most. These are opaque IDs, not endpoints.
+  string harness_binding_id = 9;
+  string box_binding_id = 10;
+  // The Box writer epoch; content-only activation does not advance it.
+  uint64 epoch = 11;
+  ErrorDetail condition = 12;
+}
+
+service WorkspaceService {
+  rpc CreateWorkspace(CreateWorkspaceRequest) returns (CreateWorkspaceResponse);
+  rpc GetWorkspace(GetWorkspaceRequest) returns (GetWorkspaceResponse);
+  rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
+  rpc UpdateWorkspaceAgent(UpdateWorkspaceAgentRequest) returns (UpdateWorkspaceAgentResponse);
+  rpc SetWorkspaceDesiredState(SetWorkspaceDesiredStateRequest) returns (SetWorkspaceDesiredStateResponse);
+  rpc DeleteWorkspace(DeleteWorkspaceRequest) returns (DeleteWorkspaceResponse);
+}
+
+message CreateWorkspaceRequest {
+  Scope scope = 1;
+  string name = 2;
+  string agent_id = 3;
+  VersionPolicy version_policy = 4;
+  // Required with FIXED; empty with FOLLOW_LATEST.
+  string fixed_version_id = 5;
+  string request_key = 6;
+}
+message CreateWorkspaceResponse {
+  Workspace workspace = 1;
+}
+
+message GetWorkspaceRequest {
+  Scope scope = 1;
+  string workspace_id = 2;
+}
+message GetWorkspaceResponse {
+  Workspace workspace = 1;
+}
+
+message ListWorkspacesRequest {
+  Scope scope = 1;
+  string agent_id = 2;
+  int32 page_size = 3;
+  string page_token = 4;
+}
+message ListWorkspacesResponse {
+  repeated Workspace workspaces = 1;
+  string next_page_token = 2;
+}
+
+message UpdateWorkspaceAgentRequest {
+  Scope scope = 1;
+  string workspace_id = 2;
+  VersionPolicy version_policy = 3;
+  // Required with FIXED; empty with FOLLOW_LATEST. Version belongs to the
+  // Workspace's existing Agent.
+  string fixed_version_id = 4;
+  string request_key = 5;
+}
+message UpdateWorkspaceAgentResponse {
+  Workspace workspace = 1;
+}
+
+message SetWorkspaceDesiredStateRequest {
+  Scope scope = 1;
+  string workspace_id = 2;
+  WorkspaceDesiredState desired_state = 3;
+  string request_key = 4;
+}
+message SetWorkspaceDesiredStateResponse {
+  Workspace workspace = 1;
+}
+
+message DeleteWorkspaceRequest {
+  Scope scope = 1;
+  string workspace_id = 2;
+  // Must be explicit; deletion closes admission and drains before removing data.
+  WorkspaceDataPolicy data_policy = 3;
+  string request_key = 4;
+}
+message DeleteWorkspaceResponse {
+  string operation_id = 1;
+}
+
+enum SessionStatus {
+  SESSION_STATUS_UNSPECIFIED = 0;
+  SESSION_STATUS_READY = 1;
+  SESSION_STATUS_RUNNING = 2;
+  SESSION_STATUS_CLOSED = 3;
+}
+
+message Session {
+  string id = 1;
+  string workspace_id = 2;
+  string agent_version_id = 3;
+  SessionStatus status = 4;
+  google.protobuf.Timestamp created_at = 5;
+}
+
+enum MessageRole {
+  MESSAGE_ROLE_UNSPECIFIED = 0;
+  MESSAGE_ROLE_USER = 1;
+  MESSAGE_ROLE_ASSISTANT = 2;
+  MESSAGE_ROLE_TOOL = 3;
+}
+
+message SessionMessage {
+  string id = 1;
+  string parent_id = 2;
+  string run_id = 3;
+  MessageRole role = 4;
+  string text = 5;
+  google.protobuf.Timestamp created_at = 6;
+}
+
+service SessionService {
+  rpc CreateSession(CreateSessionRequest) returns (CreateSessionResponse);
+  rpc GetSession(GetSessionRequest) returns (GetSessionResponse);
+  rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
+  rpc ReadSession(ReadSessionRequest) returns (ReadSessionResponse);
+  rpc ForkSession(ForkSessionRequest) returns (ForkSessionResponse);
+}
+
+message CreateSessionRequest {
+  Scope scope = 1;
+  oneof target {
+    string workspace_id = 2;
+    // Use the Agent's default Workspace.
+    string agent_id = 3;
+  }
+  string request_key = 4;
+}
+message CreateSessionResponse {
+  Session session = 1;
+}
+
+message GetSessionRequest {
+  Scope scope = 1;
+  string session_id = 2;
+}
+message GetSessionResponse {
+  Session session = 1;
+}
+
+message ListSessionsRequest {
+  Scope scope = 1;
+  string workspace_id = 2;
+  int32 page_size = 3;
+  string page_token = 4;
+}
+message ListSessionsResponse {
+  repeated Session sessions = 1;
+  string next_page_token = 2;
+}
+
+// History reads must not wake the execution environment.
+message ReadSessionRequest {
+  Scope scope = 1;
+  string session_id = 2;
+  int32 page_size = 3;
+  string page_token = 4;
+}
+message ReadSessionResponse {
+  Session session = 1;
+  repeated SessionMessage messages = 2;
+  string next_page_token = 3;
+  string leaf_message_id = 4;
+}
+
+message ForkSessionRequest {
+  Scope scope = 1;
+  string session_id = 2;
+  // Fork in the same Workspace from this message (empty means current leaf).
+  string from_message_id = 3;
+  string request_key = 4;
+}
+message ForkSessionResponse {
+  Session session = 1;
+}
+
+enum RunStatus {
+  RUN_STATUS_UNSPECIFIED = 0;
+  RUN_STATUS_ACCEPTED = 1;
+  RUN_STATUS_RUNNING = 2;
+  RUN_STATUS_COMPLETED = 3;
+  RUN_STATUS_FAILED = 4;
+  RUN_STATUS_CANCELLED = 5;
+  RUN_STATUS_INTERRUPTED = 6;
+  RUN_STATUS_OUTCOME_UNKNOWN = 7;
+}
+
+message Run {
+  string id = 1;
+  string workspace_id = 2;
+  string session_id = 3;
+  string request_key = 4;
+  // Pinned when the Run starts, never changed once set.
+  string agent_version_id = 5;
+  string harness_release_id = 6;
+  string box_binding_id = 7;
+  RunStatus status = 8;
+  RunOutcome outcome = 9;
+  google.protobuf.Timestamp accepted_at = 10;
+  google.protobuf.Timestamp started_at = 11;
+  google.protobuf.Timestamp finished_at = 12;
+}
+
+message RunOutcome {
+  string final_message_id = 1;
+  ErrorDetail error = 2;
+}
+
+message Interaction {
+  string id = 1;
+  string run_id = 2;
+  string prompt = 3;
+  // Offers either text input or a finite set of choices (including approval).
+  bool accepts_text = 4;
+  repeated InteractionChoice choices = 5;
+  InteractionResponse response = 6;
+}
+
+message InteractionChoice {
+  string id = 1;
+  string label = 2;
+}
+
+message InteractionResponse {
+  oneof value {
+    string text = 1;
+    string choice_id = 2;
+  }
+}
+
+service RunService {
+  rpc SendMessage(SendMessageRequest) returns (SendMessageResponse);
+  rpc GetRun(GetRunRequest) returns (GetRunResponse);
+  rpc LookupRun(LookupRunRequest) returns (LookupRunResponse);
+  rpc CancelRun(CancelRunRequest) returns (CancelRunResponse);
+  rpc RespondInteraction(RespondInteractionRequest) returns (RespondInteractionResponse);
+  rpc SubscribeEvents(SubscribeEventsRequest) returns (stream SubscribeEventsResponse);
+}
+
+// Persist the Run and its key before dispatch; respond on acceptance, not on
+// completion. Same scope/session/key and input returns the original Run;
+// different input with the same key conflicts. One active Run per Session.
+message SendMessageRequest {
+  Scope scope = 1;
+  string session_id = 2;
+  string request_key = 3;
+  string text = 4;
+}
+message SendMessageResponse {
+  Run run = 1;
+}
+
+message GetRunRequest {
+  Scope scope = 1;
+  string run_id = 2;
+}
+message GetRunResponse {
+  Run run = 1;
+}
+
+// Use the original Session and key after uncertain delivery, not redispatch.
+message LookupRunRequest {
+  Scope scope = 1;
+  string session_id = 2;
+  string request_key = 3;
+}
+message LookupRunResponse {
+  Run run = 1;
+}
+
+message CancelRunRequest {
+  Scope scope = 1;
+  string run_id = 2;
+  string request_key = 3;
+}
+message CancelRunResponse {
+  Run run = 1;
+}
+
+message RespondInteractionRequest {
+  Scope scope = 1;
+  string run_id = 2;
+  string interaction_id = 3;
+  string request_key = 4;
+  InteractionResponse response = 5;
+}
+message RespondInteractionResponse {
+  Interaction interaction = 1;
+}
+
+// Replay after an exclusive durable cursor from this scope and target, then
+// follow live events. An empty cursor starts at the oldest retained event.
+message SubscribeEventsRequest {
+  Scope scope = 1;
+  oneof target {
+    string workspace_id = 2;
+    string session_id = 3;
+    string run_id = 4;
+  }
+  string after_event_id = 5;
+}
+message SubscribeEventsResponse {
+  Event event = 1;
+}
+
+enum EventType {
+  EVENT_TYPE_UNSPECIFIED = 0;
+  EVENT_TYPE_RUN_ACCEPTED = 1;
+  EVENT_TYPE_RUN_STARTED = 2;
+  EVENT_TYPE_RUN_COMPLETED = 3;
+  EVENT_TYPE_RUN_FAILED = 4;
+  EVENT_TYPE_RUN_CANCELLED = 5;
+  EVENT_TYPE_RUN_INTERRUPTED = 6;
+  EVENT_TYPE_RUN_OUTCOME_UNKNOWN = 7;
+  EVENT_TYPE_MESSAGE_DELTA = 8;
+  EVENT_TYPE_MESSAGE_COMPLETED = 9;
+  EVENT_TYPE_TOOL_STARTED = 10;
+  EVENT_TYPE_TOOL_OUTPUT = 11;
+  EVENT_TYPE_TOOL_COMPLETED = 12;
+  EVENT_TYPE_INTERACTION_REQUESTED = 13;
+  EVENT_TYPE_INTERACTION_RESOLVED = 14;
+  EVENT_TYPE_SESSION_COMPACTED = 15;
+  EVENT_TYPE_USAGE_RECORDED = 16;
+  EVENT_TYPE_AGENT_VERSION_ACTIVATED = 17;
+}
+
+// Structured, runtime-independent projection. A payload matches its event
+// type; e.g. RUN_* carries Run and INTERACTION_* carries Interaction.
+message Event {
+  string id = 1;
+  Scope scope = 2;
+  string workspace_id = 3;
+  string session_id = 4;
+  string run_id = 5;
+  string agent_version_id = 6;
+  EventType type = 7;
+  google.protobuf.Timestamp created_at = 8;
+  oneof payload {
+    Run run = 9;
+    MessageDelta message_delta = 10;
+    SessionMessage message = 11;
+    ToolEvent tool = 12;
+    Interaction interaction = 13;
+    Usage usage = 14;
+    Session session = 15;
+  }
+}
+
+message MessageDelta {
+  string message_id = 1;
+  string text = 2;
+}
+
+message ToolEvent {
+  string tool_call_id = 1;
+  string name = 2;
+  string output = 3;
+  bool truncated = 4;
+  // Authorized artifact identifier, not a signed URL or credential.
+  string artifact_id = 5;
+  ErrorDetail error = 6;
+}
+
+message Usage {
+  uint64 input_tokens = 1;
+  uint64 output_tokens = 2;
+  uint64 cache_read_tokens = 3;
+  uint64 cache_write_tokens = 4;
+  string model = 5;
+}

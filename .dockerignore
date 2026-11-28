@@ -8,6 +8,8 @@ dist/*
 !dist/a8s-guest
 !dist/codex/
 !dist/codex/**
+!dist/pi-smoke-packages/
+!dist/pi-smoke-packages/**
 !scripts/
 scripts/*
 !scripts/agent-loader.sh
@@ -15,3 +17,20 @@ scripts/*
 images/*
 !images/licenses/
 !images/licenses/**
+
+# Pi smoke Go targets. Docker only sends Go sources and module metadata.
+!go.mod
+!go.sum
+!**/*.go
+
+# Pi Harness build inputs; tests, dependencies and local state stay out.
+!runtime/
+runtime/*
+!runtime/pi/
+runtime/pi/*
+!runtime/pi/package.json
+!runtime/pi/pnpm-lock.yaml
+!runtime/pi/tsconfig.json
+!runtime/pi/tsconfig.build.json
+!runtime/pi/src/
+!runtime/pi/src/**

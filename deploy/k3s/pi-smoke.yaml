@@ -1,0 +1,194 @@
+# Fixed-binding Pi smoke test. Render image/namespace placeholders locally.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: pi-smoke-content, namespace: ${A8S_NAMESPACE}}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: pi-smoke-work, namespace: ${A8S_NAMESPACE}}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: pi-smoke-box-state, namespace: ${A8S_NAMESPACE}}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: pi-smoke-harness-state, namespace: ${A8S_NAMESPACE}}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: pi-smoke-box, namespace: ${A8S_NAMESPACE}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: pi-smoke-box}}
+  template:
+    metadata: {labels: {app: pi-smoke-box}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {fsGroup: 10001}
+      initContainers:
+        - name: initialize
+          image: ${PLATFORM_IMAGE}
+          command: [/bin/sh, -c, 'chown 10001:10001 /work /state && chmod 0700 /work /state']
+          securityContext: {runAsUser: 0}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+            - {name: state, mountPath: /state}
+      containers:
+        - name: box
+          image: ${BOX_IMAGE}
+          imagePullPolicy: IfNotPresent
+          args: [--listen=0.0.0.0:8091, --workspace-id=pi-smoke, --work-root=/work, --state-root=/state, --content-root=/content]
+          env:
+            - name: A8S_BOX_TOKEN
+              valueFrom: {secretKeyRef: {name: pi-smoke-runtime, key: A8S_BOX_TOKEN}}
+          securityContext: {runAsUser: 10001, runAsGroup: 10001, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+            - {name: state, mountPath: /state}
+            - {name: content, mountPath: /content, readOnly: true}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 1, memory: 512Mi}
+      volumes:
+        - name: work
+          persistentVolumeClaim: {claimName: pi-smoke-work}
+        - name: state
+          persistentVolumeClaim: {claimName: pi-smoke-box-state}
+        - name: content
+          persistentVolumeClaim: {claimName: pi-smoke-content}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: pi-smoke-box, namespace: ${A8S_NAMESPACE}}
+spec:
+  selector: {app: pi-smoke-box}
+  ports: [{port: 8091, targetPort: 8091}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: pi-smoke-harness, namespace: ${A8S_NAMESPACE}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: pi-smoke-harness}}
+  template:
+    metadata: {labels: {app: pi-smoke-harness}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {fsGroup: 10001}
+      initContainers:
+        - name: initialize
+          image: ${PLATFORM_IMAGE}
+          command: [/bin/sh, -c, 'chown 10001:10001 /state && chmod 0700 /state']
+          securityContext: {runAsUser: 0}
+          volumeMounts: [{name: state, mountPath: /state}]
+      containers:
+        - name: harness
+          image: ${HARNESS_IMAGE}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: A8S_HARNESS_TOKEN
+              valueFrom: {secretKeyRef: {name: pi-smoke-runtime, key: A8S_HARNESS_TOKEN}}
+            - {name: A8S_HARNESS_HOST, value: 0.0.0.0}
+            - {name: A8S_HARNESS_PORT, value: "8080"}
+            - {name: A8S_CONTENT_ROOT, value: /content}
+            - {name: A8S_SESSION_ROOT, value: /state}
+            - {name: A8S_MODEL_PROVIDER, value: a8s-smoke}
+            - {name: A8S_MODEL_ID, value: gpt-6.2-sol}
+            - {name: A8S_MODELS_PATH, value: /etc/a8s/models.json}
+            - name: A8S_MODEL_API_KEY
+              valueFrom: {secretKeyRef: {name: a8s-model, key: COLONY_MODEL_API_KEY}}
+          securityContext: {runAsUser: 10001, runAsGroup: 10001, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: content, mountPath: /content, readOnly: true}
+            - {name: state, mountPath: /state}
+            - {name: models, mountPath: /etc/a8s, readOnly: true}
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 2}
+          livenessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 10}
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {cpu: 2, memory: 2Gi}
+      volumes:
+        - name: content
+          persistentVolumeClaim: {claimName: pi-smoke-content}
+        - name: state
+          persistentVolumeClaim: {claimName: pi-smoke-harness-state}
+        - name: models
+          configMap: {name: pi-smoke-model}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: pi-smoke-harness, namespace: ${A8S_NAMESPACE}}
+spec:
+  selector: {app: pi-smoke-harness}
+  ports: [{port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: pi-smoke-platform, namespace: ${A8S_NAMESPACE}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: pi-smoke-platform}}
+  template:
+    metadata: {labels: {app: pi-smoke-platform}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {fsGroup: 10001}
+      containers:
+        - name: platform
+          image: ${PLATFORM_IMAGE}
+          imagePullPolicy: IfNotPresent
+          args: [--listen=0.0.0.0:8092]
+          env:
+            - name: A8S_TOKEN
+              valueFrom: {secretKeyRef: {name: a8s-server, key: A8S_TOKEN}}
+            - name: A8S_HARNESS_TOKEN
+              valueFrom: {secretKeyRef: {name: pi-smoke-runtime, key: A8S_HARNESS_TOKEN}}
+            - name: A8S_BOX_TOKEN
+              valueFrom: {secretKeyRef: {name: pi-smoke-runtime, key: A8S_BOX_TOKEN}}
+            - {name: A8S_SMOKE_WORKSPACE, value: pi-smoke}
+            - {name: A8S_HARNESS_URL, value: http://pi-smoke-harness:8080}
+            - {name: A8S_BOX_URL, value: http://pi-smoke-box:8091}
+            - {name: A8S_SMOKE_BOX_IMAGE, value: ${BOX_IMAGE}}
+            - {name: A8S_CONTENT_ROOT, value: /content}
+            - {name: A8S_SESSION_ROOT, value: /state}
+            - {name: A8S_SMOKE_PACKAGES, value: /opt/a8s/packages}
+            - {name: A8S_SMOKE_PACKAGE_REF, value: local/pi-smoke}
+            - {name: A8S_TENANT, value: default}
+            - {name: A8S_PROJECT, value: pi-smoke}
+          securityContext: {runAsUser: 10001, runAsGroup: 10001, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: content, mountPath: /content}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8092}, periodSeconds: 2}
+          livenessProbe: {httpGet: {path: /healthz, port: 8092}, periodSeconds: 10}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 1, memory: 512Mi}
+      volumes:
+        - name: content
+          persistentVolumeClaim: {claimName: pi-smoke-content}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: pi-smoke-platform, namespace: ${A8S_NAMESPACE}}
+spec:
+  selector: {app: pi-smoke-platform}
+  ports: [{port: 8092, targetPort: 8092}]

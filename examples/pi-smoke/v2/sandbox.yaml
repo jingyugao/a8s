@@ -1,0 +1,5 @@
+serviceKind: pod
+image: debian:bookworm-slim
+resources:
+  cpu: 500m
+  memory: 512Mi
