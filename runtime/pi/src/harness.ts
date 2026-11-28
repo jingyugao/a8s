@@ -488,6 +488,8 @@ export class Harness {
     const emit = (type: string, payload?: Event['payload']) => this.emit(ws, execution, type, payload);
     if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
       emit('message.delta', { text: this.text(ws, event.assistantMessageEvent.delta) });
+    } else if (event.type === 'message_end' && event.message.role === 'user') {
+      emit('message.completed', { role: 'user', text: this.text(ws, blocks(event.message.content)) });
     } else if (event.type === 'message_end' && event.message.role === 'assistant') {
       emit('message.completed', { text: this.text(ws, blocks(event.message.content)), stopReason: event.message.stopReason });
       const { input, output, cacheRead, cacheWrite, totalTokens } = event.message.usage;

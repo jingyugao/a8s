@@ -11,7 +11,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 umask 077
 
-python3 - "$work/rendered.yaml" <<'PY'
+python3 - "$work/rendered.yaml" "$work/chat.yaml" <<'PY'
 import os, sys
 values = {}
 with open("tmp/pi-smoke-images.env") as f:
@@ -19,13 +19,16 @@ with open("tmp/pi-smoke-images.env") as f:
         key, value = line.rstrip("\n").split("=", 1)
         values[key] = value
 values["A8S_NAMESPACE"] = os.environ["NAMESPACE"]
-text = open("deploy/k3s/pi-smoke.yaml").read()
-for key, value in values.items():
-    text = text.replace("${" + key + "}", value)
-for key in ("BOX_IMAGE", "HARNESS_IMAGE", "PLATFORM_IMAGE", "A8S_NAMESPACE"):
-    if "${" + key + "}" in text or not values.get(key):
-        raise SystemExit("unresolved " + key)
-open(sys.argv[1], "w").write(text)
+for template, output in (("deploy/k3s/pi-smoke.yaml", sys.argv[1]), ("deploy/k3s/pi-chat.yaml", sys.argv[2])):
+    text = open(template).read()
+    for key, value in values.items():
+        text = text.replace("${" + key + "}", value)
+    for key in ("BOX_IMAGE", "HARNESS_IMAGE", "PLATFORM_IMAGE", "CHAT_IMAGE", "A8S_NAMESPACE"):
+        if not values.get(key):
+            raise SystemExit("unresolved " + key)
+    if "${" in text:
+        raise SystemExit("unresolved placeholder in " + template)
+    open(output, "w").write(text)
 PY
 
 "${K[@]}" get configmap "$MODEL_CONFIG_NAME" -o json | \
@@ -38,7 +41,9 @@ if ! "${K[@]}" get secret pi-smoke-runtime >/dev/null 2>&1; then
   "${K[@]}" create secret generic pi-smoke-runtime --from-env-file="$work/runtime.env" >/dev/null
 fi
 "${K[@]}" apply -f "$work/rendered.yaml"
+"${K[@]}" apply -f "$work/chat.yaml"
 for name in box harness platform; do
   "${K[@]}" rollout status "deployment/pi-smoke-$name" --timeout=180s
 done
-printf 'Pi smoke is ready in context=%s namespace=%s\n' "$CONTEXT" "$NAMESPACE"
+"${K[@]}" rollout status deployment/pi-chat --timeout=180s
+printf 'Pi smoke and chat are ready in context=%s namespace=%s\n' "$CONTEXT" "$NAMESPACE"

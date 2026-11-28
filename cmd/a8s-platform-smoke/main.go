@@ -85,6 +85,29 @@ func (c smokeConfig) reserve(_ context.Context, req platformconnect.ReservationR
 	return c.bindings(), nil
 }
 
+func normalizeMaterialized(root string) error {
+	return filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("invalid materialized entry")
+		}
+		if info.IsDir() {
+			return os.Chmod(path, 0555)
+		}
+		if !info.Mode().IsRegular() {
+			return errors.New("invalid materialized file")
+		}
+		mode := os.FileMode(0444)
+		if info.Mode().Perm()&0111 != 0 {
+			mode = 0555
+		}
+		return os.Chmod(path, mode)
+	})
+}
+
 type packageSet struct{ root, reference, contentRoot string }
 
 func (p packageSet) verify(ctx context.Context, identity platformconnect.PackageIdentity) (platform.SandboxSpec, error) {
@@ -117,6 +140,11 @@ func (p packageSet) verify(ctx context.Context, identity platformconnect.Package
 				return platform.SandboxSpec{}, platform.ErrUnavailable
 			}
 		} else {
+			return platform.SandboxSpec{}, platform.ErrUnavailable
+		}
+		// Some test CSI/fsGroup combinations add group-write/setgid bits after
+		// materialization. Normalize the trusted smoke content before Box checks it.
+		if err := normalizeMaterialized(destination); err != nil {
 			return platform.SandboxSpec{}, platform.ErrUnavailable
 		}
 		s := pkg.Manifest.SandboxSpec

@@ -110,7 +110,8 @@ by process reclamation.
 | [Pi implementation status](docs/pi-implementation-status.md) | Implemented P0/P1 behavior, verification, and remaining work |
 
 The Pi packages are an experimental parallel path. They do not change the
-supported Codex runtime status above and are not production-ready.
+supported Codex runtime status above and are not production-ready. A browser
+example is available in [Pi Chat](web/pi-chat/README.md).
 
 ## License
 
