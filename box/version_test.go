@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/jingyugao/a8s/agentpkg"
 )
 
 func materialized(t *testing.T, cfg Config, data map[string]string) versionRequest {
@@ -98,6 +100,57 @@ func TestVersionSyncOnlyVerifiedContentAvailable(t *testing.T) {
 	if len(events) != 3 || events[1].Data != "success" || events[2].Status != "completed" {
 		t.Fatalf("bad execution from content cwd: %+v", events)
 	}
+}
+
+func TestVersionSyncAgentPackageV2(t *testing.T) {
+	cfg := testConfig(t)
+	s := newTestBox(t, cfg)
+	legacy := materialized(t, cfg, map[string]string{
+		"AGENTS.md": "package instructions", "sandbox.yaml": "image: example.com/box:latest\n",
+		"skills/review/SKILL.md": "review instructions",
+	})
+	dir := legacy.Version.SourcePath
+	var old LocalManifest
+	raw, err := os.ReadFile(filepath.Join(dir, LocalManifestName))
+	if err != nil || json.Unmarshal(raw, &old) != nil {
+		t.Fatal(err)
+	}
+	pkg := agentpkg.Manifest{SchemaVersion: agentpkg.FormatVersion, SandboxSpec: agentpkg.SandboxSpec{ServiceKind: "pod", Image: "example.com/box:latest"}}
+	for _, f := range old.Files {
+		pkg.Files = append(pkg.Files, agentpkg.File{Path: f.Path, Mode: int64(f.Mode), Size: f.Size, Digest: f.Digest})
+	}
+	raw, err = json.Marshal(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thaw(t, dir, 0755)
+	if err := os.WriteFile(filepath.Join(dir, agentpkg.ManifestFile), raw, 0444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, LocalManifestName)); err != nil {
+		t.Fatal(err)
+	}
+	newDigest := digest(raw)
+	target := filepath.Join(cfg.ContentRoot, "versions", newDigest)
+	if err := os.Rename(dir, target); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(target, func(path string, entry os.DirEntry, err error) error {
+			if err == nil && entry.IsDir() {
+				return os.Chmod(path, 0755)
+			}
+			return err
+		})
+	})
+	thaw(t, target, 0555)
+	legacy.Version.Digest = newDigest
+	legacy.Version.SourcePath = target
+	res := readJSON[map[string]string](t, call(t, s, "POST", "/v1/versions/sync", legacy, 200).Body)
+	if res["status"] != "available" || res["digest"] != newDigest {
+		t.Fatalf("unexpected package sync: %+v", res)
+	}
+	call(t, s, "POST", "/v1/files/read", pathRequest{"/agent/versions/" + newDigest + "/AGENTS.md"}, 200)
 }
 
 func thaw(t *testing.T, file string, mode os.FileMode) {

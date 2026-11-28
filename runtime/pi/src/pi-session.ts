@@ -36,8 +36,8 @@ export interface SessionOptions {
 export type SessionFactory = (options: SessionOptions) => Promise<SessionEngine>;
 export type ModelOptions = Pick<CreateAgentSessionOptions, 'model' | 'modelRuntime'>;
 
-export async function offlineModelRuntime(): Promise<ModelRuntime> {
-  return ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
+export async function offlineModelRuntime(modelsPath: string | null = null): Promise<ModelRuntime> {
+  return ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath, refreshOnCreate: false });
 }
 
 export function piSessionFactory(resolveModel: () => Promise<ModelOptions>): SessionFactory {

@@ -115,7 +115,14 @@ otherwise compromise the Box process, token, state and content. Do not expose
 this listener publicly; inter-Pod transport authentication/encryption is an
 integration concern.
 
-## Local materialized version contract (not OCI)
+## Materialized version contracts
+
+Box accepts both the local `a8s.box.materialized/v1` manifest below and a verified
+`a8s-package.json` using `a8s.package/v2`. For Agent Package v2, the version
+digest is the SHA-256 of the exact canonical `a8s-package.json` bytes, matching
+the package manifest digest. Box still verifies the complete immutable tree.
+
+## Local materialized version contract
 
 `version.sourcePath` must exactly equal `<content-root>/versions/<digest>`.
 `version.digest` is `sha256:<lowercase hex>` of the **exact UTF-8 bytes** of
@@ -153,7 +160,7 @@ version/server. `Start`, `Stop`, `StopSession`, and `Close` manage keyed
 instances (`session + agentVersion + server`); no implicit restart of an
 exited instance. A consumer must drain `Stdout` and must call `Stop` when it
 releases the handle; stderr is not relayed. The HTTP `/v1/mcp/stdio` bridge and
-credential resolver are intentionally absent. OCI/package-v2 integration,
+credential resolver are intentionally absent. OCI/package-v2 registry fetching,
 Binding/epoch fencing, activity/drain, receipt retention/GC, and integration
 with Platform provisioning are not implemented here. `pnpm test:local` in
 `runtime/pi` exercises this binary with the real Pi SDK Harness and a fake

@@ -65,13 +65,32 @@ the real Pi SDK Harness with a fake model stream. It verifies all seven remote
 Workspace tools, command receipts/cancellation, file placement, and hot update
 from v1 to v2 while retaining Session history. It does not consume model tokens.
 
+## k3s validation
+
+The fixed-binding smoke assembly was deployed to an existing test namespace on
+k3s using separate `pi-smoke-*` resources. Existing model/API Secrets were
+referenced without copying their values. The public Connect/SDK flow completed:
+
+1. Publish Agent Package v1, create the one-to-one Workspace and a Session.
+2. A real `gpt-6.2-sol` Run used remote write/read tools and produced
+   `pi-smoke-result.txt` in Box.
+3. Publish v2 on the same Workspace, then run the same Session on v2; the model
+   returned the v2-only instruction marker.
+4. Harness, Box and Platform remained single Running Pods with zero restarts;
+   both immutable content versions and the Pi Session JSONL remained present.
+
+The scripts are `scripts/pi-smoke-build.sh`, `scripts/pi-smoke-deploy.sh`, and
+`scripts/pi-smoke-client.mjs`. They require an operator-supplied registry,
+namespace, immutable images, and existing secret references. This is recorded
+manual validation, not a production installation or automated live CI suite.
+
 ## Remaining work
 
 - Production PostgreSQL Store driver and migration verification; the checked SQL
   schema alone is not a durable running installation.
 - Kubernetes/Cellbox provisioning and exclusive storage wiring.
-- OCI fetching in Harness/Box and alignment of the Box-local materialization
-  manifest with `a8s.package/v2`.
+- OCI fetching in Harness/Box; verified Agent Package v2 materialization is shared by
+  Platform, Harness, and Box.
 - Box stdio MCP streaming bridge and credential broker.
 - Box activity evidence, controlled Harness/Box replacement, scale-to-zero and
   wake-on-input.

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/jingyugao/a8s/agentpkg"
 	"golang.org/x/sys/unix"
 )
 
@@ -135,19 +136,56 @@ func validLocalPath(p string) bool {
 	return true
 }
 
-func (s *Server) validateVersion(ctx context.Context, root *os.File, expected string) *apiError {
-	info, err := infoWithin(root, LocalManifestName)
+func (s *Server) readManifestFile(root *os.File, name string, maxBytes int64) ([]byte, *apiError) {
+	info, err := infoWithin(root, name)
 	if err != nil || !info.Mode().IsRegular() || !s.immutableContent(info) || info.Mode().Perm() != 0444 {
-		return versionError()
+		return nil, versionError()
 	}
-	raw, err := readWithin(root, LocalManifestName, min(s.cfg.MaxFileBytes, maxLocalManifestBytes))
+	raw, err := readWithin(root, name, maxBytes)
+	if err != nil {
+		return nil, versionError()
+	}
+	return raw, nil
+}
+
+func (s *Server) versionManifest(root *os.File, expected string, maxBytes int64) (LocalManifest, *apiError) {
+	raw, err := s.readManifestFile(root, LocalManifestName, maxBytes)
+	name := LocalManifestName
+	if err != nil {
+		// Agent Package v2 is the shared Platform/Box materialization format.
+		// Its canonical manifest digest is the version directory identity.
+		raw, err = s.readManifestFile(root, agentpkg.ManifestFile, maxBytes)
+		name = agentpkg.ManifestFile
+	}
 	if err != nil || digest(raw) != expected {
-		return versionError()
+		return LocalManifest{}, versionError()
+	}
+	if name == agentpkg.ManifestFile {
+		var pkg agentpkg.Manifest
+		if json.Unmarshal(raw, &pkg) != nil || pkg.SchemaVersion != agentpkg.FormatVersion {
+			return LocalManifest{}, versionError()
+		}
+		out := LocalManifest{SchemaVersion: LocalManifestSchema, Files: make([]LocalFile, 0, len(pkg.Files))}
+		for _, f := range pkg.Files {
+			out.Files = append(out.Files, LocalFile{Path: f.Path, Digest: f.Digest, Size: f.Size, Mode: uint32(f.Mode)})
+		}
+		return out, nil
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	var m LocalManifest
-	if d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || m.SchemaVersion != LocalManifestSchema || len(m.Files) == 0 || len(m.Files) >= s.cfg.MaxEntries {
+	if d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || m.SchemaVersion != LocalManifestSchema {
+		return LocalManifest{}, versionError()
+	}
+	return m, nil
+}
+
+func (s *Server) validateVersion(ctx context.Context, root *os.File, expected string) *apiError {
+	m, manifestErr := s.versionManifest(root, expected, min(s.cfg.MaxFileBytes, maxLocalManifestBytes))
+	if manifestErr != nil {
+		return manifestErr
+	}
+	if len(m.Files) == 0 || len(m.Files) >= s.cfg.MaxEntries {
 		return versionError()
 	}
 	files := make(map[string]LocalFile, len(m.Files))
@@ -192,7 +230,7 @@ func (s *Server) validateVersion(ctx context.Context, root *os.File, expected st
 				return false
 			}
 			p := path.Join(rel, ent)
-			if p == LocalManifestName {
+			if p == LocalManifestName || p == agentpkg.ManifestFile {
 				continue
 			}
 			f, err := infoWithin(root, p)
