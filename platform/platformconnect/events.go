@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -63,6 +64,7 @@ func (h *Handler) SubscribeEvents(ctx context.Context, req *connect.Request[pb.S
 			id := h.cursors.encode(a, strconv.FormatUint(e.ID, 10))
 			out, err := eventMessage(e, id, st)
 			if err != nil {
+				slog.Warn("invalid stored Platform event", "event_type", e.Type, "workspace_cursor", e.ID)
 				return failure(connect.CodeDataLoss, "invalid_event", "stored event does not match the public contract")
 			}
 			// Synchronous Send supplies transport backpressure. No producer

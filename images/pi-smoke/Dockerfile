@@ -38,3 +38,27 @@ COPY dist/pi-smoke-packages /opt/a8s/packages
 RUN chmod -R a+rX /opt/a8s/packages
 USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/a8s-platform-smoke"]
+
+FROM node:22.23.5-bookworm-slim AS chat-build
+RUN corepack enable
+WORKDIR /src
+COPY sdk/ts/package.json sdk/ts/pnpm-lock.yaml sdk/ts/tsconfig.json ./sdk/ts/
+COPY sdk/ts/src ./sdk/ts/src
+RUN pnpm --dir sdk/ts install --frozen-lockfile && pnpm --dir sdk/ts build
+COPY web/pi-chat/package.json web/pi-chat/pnpm-lock.yaml web/pi-chat/tsconfig.json ./web/pi-chat/
+COPY web/pi-chat/src ./web/pi-chat/src
+COPY web/pi-chat/public ./web/pi-chat/public
+RUN corepack prepare pnpm@10.33.4 --activate
+RUN pnpm --dir web/pi-chat install --frozen-lockfile \
+ && pnpm --dir web/pi-chat build \
+ && pnpm --dir web/pi-chat prune --prod
+
+FROM node:22.23.5-bookworm-slim AS chat
+ENV NODE_ENV=production
+WORKDIR /app/web/pi-chat
+COPY --from=chat-build /src/web/pi-chat/package.json ./
+COPY --from=chat-build /src/web/pi-chat/node_modules ./node_modules
+COPY --from=chat-build /src/web/pi-chat/dist ./dist
+COPY --from=chat-build /src/web/pi-chat/public ./public
+USER node
+ENTRYPOINT ["node", "/app/web/pi-chat/dist/server.js"]
