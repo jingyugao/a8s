@@ -4412,8 +4412,13 @@ type ToolEvent struct {
 	Output     string                 `protobuf:"bytes,3,opt,name=output,proto3" json:"output,omitempty"`
 	Truncated  bool                   `protobuf:"varint,4,opt,name=truncated,proto3" json:"truncated,omitempty"`
 	// Authorized artifact identifier, not a signed URL or credential.
-	ArtifactId    string       `protobuf:"bytes,5,opt,name=artifact_id,json=artifactId,proto3" json:"artifact_id,omitempty"`
-	Error         *ErrorDetail `protobuf:"bytes,6,opt,name=error,proto3" json:"error,omitempty"`
+	ArtifactId string       `protobuf:"bytes,5,opt,name=artifact_id,json=artifactId,proto3" json:"artifact_id,omitempty"`
+	Error      *ErrorDetail `protobuf:"bytes,6,opt,name=error,proto3" json:"error,omitempty"`
+	// Bounded, tool-specific display summary; never arbitrary native arguments.
+	InputSummary string `protobuf:"bytes,7,opt,name=input_summary,json=inputSummary,proto3" json:"input_summary,omitempty"`
+	// Optional display diff or other safe result detail.
+	Detail        string `protobuf:"bytes,8,opt,name=detail,proto3" json:"detail,omitempty"`
+	DurationMs    uint64 `protobuf:"varint,9,opt,name=duration_ms,json=durationMs,proto3" json:"duration_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4488,6 +4493,27 @@ func (x *ToolEvent) GetError() *ErrorDetail {
 		return x.Error
 	}
 	return nil
+}
+
+func (x *ToolEvent) GetInputSummary() string {
+	if x != nil {
+		return x.InputSummary
+	}
+	return ""
+}
+
+func (x *ToolEvent) GetDetail() string {
+	if x != nil {
+		return x.Detail
+	}
+	return ""
+}
+
+func (x *ToolEvent) GetDurationMs() uint64 {
+	if x != nil {
+		return x.DurationMs
+	}
+	return 0
 }
 
 type Usage struct {
@@ -4877,7 +4903,7 @@ const file_a8s_platform_v1_platform_proto_rawDesc = "" +
 	"\fMessageDelta\x12\x1d\n" +
 	"\n" +
 	"message_id\x18\x01 \x01(\tR\tmessageId\x12\x12\n" +
-	"\x04text\x18\x02 \x01(\tR\x04text\"\xcc\x01\n" +
+	"\x04text\x18\x02 \x01(\tR\x04text\"\xaa\x02\n" +
 	"\tToolEvent\x12 \n" +
 	"\ftool_call_id\x18\x01 \x01(\tR\n" +
 	"toolCallId\x12\x12\n" +
@@ -4886,7 +4912,11 @@ const file_a8s_platform_v1_platform_proto_rawDesc = "" +
 	"\ttruncated\x18\x04 \x01(\bR\ttruncated\x12\x1f\n" +
 	"\vartifact_id\x18\x05 \x01(\tR\n" +
 	"artifactId\x122\n" +
-	"\x05error\x18\x06 \x01(\v2\x1c.a8s.platform.v1.ErrorDetailR\x05error\"\xbf\x01\n" +
+	"\x05error\x18\x06 \x01(\v2\x1c.a8s.platform.v1.ErrorDetailR\x05error\x12#\n" +
+	"\rinput_summary\x18\a \x01(\tR\finputSummary\x12\x16\n" +
+	"\x06detail\x18\b \x01(\tR\x06detail\x12\x1f\n" +
+	"\vduration_ms\x18\t \x01(\x04R\n" +
+	"durationMs\"\xbf\x01\n" +
 	"\x05Usage\x12!\n" +
 	"\finput_tokens\x18\x01 \x01(\x04R\vinputTokens\x12#\n" +
 	"\routput_tokens\x18\x02 \x01(\x04R\foutputTokens\x12*\n" +

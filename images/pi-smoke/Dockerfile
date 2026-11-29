@@ -47,6 +47,8 @@ COPY sdk/ts/src ./sdk/ts/src
 RUN pnpm --dir sdk/ts install --frozen-lockfile && pnpm --dir sdk/ts build
 COPY web/pi-chat/package.json web/pi-chat/pnpm-lock.yaml web/pi-chat/tsconfig.json ./web/pi-chat/
 COPY web/pi-chat/src ./web/pi-chat/src
+COPY web/pi-chat/sdk/tsconfig.json ./web/pi-chat/sdk/
+COPY web/pi-chat/sdk/src ./web/pi-chat/sdk/src
 COPY web/pi-chat/public ./web/pi-chat/public
 RUN corepack prepare pnpm@10.33.4 --activate
 RUN pnpm --dir web/pi-chat install --frozen-lockfile \

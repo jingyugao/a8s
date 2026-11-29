@@ -52,7 +52,9 @@ function normalized(event: pb.Event) {
       out.delta = event.payload.value.text;
       break;
     case 'tool':
-      out.tool = { name: event.payload.value.name, output: event.payload.value.output, error: event.payload.value.error?.message };
+      out.tool = { name: event.payload.value.name, output: event.payload.value.output, error: event.payload.value.error?.message,
+        toolCallId: event.payload.value.toolCallId, inputSummary: event.payload.value.inputSummary,
+        detail: event.payload.value.detail, durationMs: Number(event.payload.value.durationMs), truncated: event.payload.value.truncated };
       break;
     case 'run':
       out.run = { id: event.payload.value.id, status: pb.RunStatus[event.payload.value.status], error: event.payload.value.outcome?.error?.message };
@@ -145,7 +147,8 @@ const server: Server = createServer((req, res) => {
   void (async () => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     if (await api(req, res, url)) return;
-    const file = files[url.pathname];
+    const sdkModule = /^\/sdk\/[a-z]+\.js$/.test(url.pathname) ? url.pathname.slice(1) : undefined;
+    const file = files[url.pathname] ?? (sdkModule ? [sdkModule, 'text/javascript; charset=utf-8'] : undefined);
     if (!file || req.method !== 'GET') return json(res, { error: 'Not found' }, 404);
     const content = await readFile(join(root, file[0]));
     res.writeHead(200, { 'content-type': file[1], 'cache-control': 'no-store' }).end(content);

@@ -7,8 +7,9 @@
   "packageManager": "pnpm@10.33.4",
   "scripts": {
     "start": "node dist/server.js",
-    "typecheck": "tsc --noEmit",
-    "build": "tsc"
+    "typecheck": "tsc --noEmit && tsc -p sdk/tsconfig.json --noEmit",
+    "build": "tsc && tsc -p sdk/tsconfig.json",
+    "test": "node --test sdk/test/*.test.mjs"
   },
   "dependencies": {
     "@a8s/sdk": "file:../../sdk/ts"

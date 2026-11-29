@@ -222,6 +222,8 @@ func eventMessage(e platform.Event, id string, st platform.WorkspaceState) (*pb.
 	case "tool.started", "tool.output", "tool.completed":
 		var t struct {
 			ToolCallID, Name, ToolName, Output, Text, ArtifactID string
+			InputSummary, Detail                                 string
+			DurationMs                                           uint64
 			Truncated, IsError                                   bool
 			Error                                                *struct{ Code string }
 		}
@@ -237,7 +239,8 @@ func eventMessage(e platform.Event, id string, st platform.WorkspaceState) (*pb.
 		if t.ArtifactID != "" && platform.ValidateID(t.ArtifactID) != nil {
 			return nil, platform.ErrInvalid
 		}
-		tool := &pb.ToolEvent{ToolCallId: t.ToolCallID, Name: t.Name, Output: t.Output, Truncated: t.Truncated, ArtifactId: t.ArtifactID}
+		tool := &pb.ToolEvent{ToolCallId: t.ToolCallID, Name: t.Name, Output: t.Output, Truncated: t.Truncated, ArtifactId: t.ArtifactID,
+			InputSummary: t.InputSummary, Detail: t.Detail, DurationMs: t.DurationMs}
 		if t.Error != nil {
 			tool.Error = outcomeDetail(t.Error.Code)
 		}
