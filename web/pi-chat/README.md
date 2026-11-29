@@ -9,8 +9,10 @@ Platform bearer token or Pi-internal credentials.
 - Lists Workspaces and Sessions, creates a new conversation.
 - Sends a Run with a caller-generated request key.
 - Replays and follows Session events using SSE and opaque cursors.
-- Shows user/assistant messages, streaming deltas, tool activity, usage and Run
-  failures; supports cancellation and automatic reconnect.
+- Shows user/assistant messages, streaming deltas, tool input summaries, output/diff,
+  duration, errors, usage and Run failures; supports cancellation and automatic reconnect.
+- Includes a reusable browser SDK and safe Markdown renderer; see
+  [`docs/pi-chat-protocol.md`](../../docs/pi-chat-protocol.md).
 - Serves a dependency-free dark responsive Web UI.
 
 ## Run

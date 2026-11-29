@@ -516,6 +516,11 @@ message ToolEvent {
   // Authorized artifact identifier, not a signed URL or credential.
   string artifact_id = 5;
   ErrorDetail error = 6;
+  // Bounded, tool-specific display summary; never arbitrary native arguments.
+  string input_summary = 7;
+  // Optional display diff or other safe result detail.
+  string detail = 8;
+  uint64 duration_ms = 9;
 }
 
 message Usage {
