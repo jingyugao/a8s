@@ -108,6 +108,7 @@ by process reclamation.
 | [Pi hosting design](docs/pi-agent-hosting-plan.md) | Experimental single-Harness/single-Box Pi platform design |
 | [Pi module plan](docs/pi-module-plan.md) | Pi module boundaries and internal contracts |
 | [Pi implementation status](docs/pi-implementation-status.md) | Implemented P0/P1 behavior, verification, and remaining work |
+| [Pi Chat protocol](docs/pi-chat-protocol.md) | Conversation events, browser API, and frontend SDK |
 
 The Pi packages are an experimental parallel path. They do not change the
 supported Codex runtime status above and are not production-ready. A browser

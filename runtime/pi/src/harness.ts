@@ -495,12 +495,14 @@ export class Harness {
       const { input, output, cacheRead, cacheWrite, totalTokens } = event.message.usage;
       emit('usage.recorded', { input, output, cacheRead, cacheWrite, totalTokens });
     } else if (event.type === 'tool_execution_start') {
-      emit('tool.started', { toolCallId: event.toolCallId, toolName: event.toolName, parentToolCallId: event.parentToolCallId });
+      emit('tool.started', { toolCallId: event.toolCallId, toolName: event.toolName, parentToolCallId: event.parentToolCallId,
+        inputSummary: this.text(ws, toolInputSummary(event.toolName, event.args)) });
     } else if (event.type === 'tool_execution_update') {
       const text = blocks(event.partialResult?.content);
       if (text) emit('tool.output', { toolCallId: event.toolCallId, text: this.text(ws, text) });
     } else if (event.type === 'tool_execution_end') {
-      emit('tool.completed', { toolCallId: event.toolCallId, toolName: event.toolName, isError: event.isError, parentToolCallId: event.parentToolCallId });
+      emit('tool.completed', { toolCallId: event.toolCallId, toolName: event.toolName, isError: event.isError, parentToolCallId: event.parentToolCallId,
+        output: this.text(ws, blocks(event.result.content)), detail: this.text(ws, toolResultDetail(event.result.details)), durationMs: event.durationMs });
     } else if (event.type === 'compaction_end' && event.result && !event.aborted) {
       emit('session.compacted');
     }
@@ -536,6 +538,30 @@ export class Harness {
 function blocks(content: unknown): string {
   if (!Array.isArray(content)) return '';
   return content.map((block) => block?.type === 'text' && typeof block.text === 'string' ? block.text : '').join('');
+}
+
+function toolInputSummary(name: string, input: unknown): string {
+  const args = input && typeof input === 'object' ? input as Record<string, unknown> : {};
+  const str = (key: string) => typeof args[key] === 'string' ? args[key] as string : '';
+  switch (name) {
+    case 'read': return str('path');
+    case 'write': return str('path');
+    case 'edit': return str('path');
+    case 'ls': return str('path') || '/workspace';
+    case 'bash': return str('command');
+    case 'grep': return [str('pattern'), str('path')].filter(Boolean).join('  ·  ');
+    case 'find': return [str('pattern'), str('path')].filter(Boolean).join('  ·  ');
+    default: return ''; // MCP/codemode/custom arguments are not projected implicitly.
+  }
+}
+
+function toolResultDetail(details: unknown): string {
+  if (!details || typeof details !== 'object') return '';
+  const value = details as Record<string, unknown>;
+  for (const key of ['diff', 'patch']) {
+    if (typeof value[key] === 'string') return value[key] as string;
+  }
+  return '';
 }
 
 export function sameToken(expected: string, actual: string): boolean {
