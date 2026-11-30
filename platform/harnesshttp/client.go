@@ -155,6 +155,21 @@ func (c *Client) call(ctx context.Context, method, path string, request, respons
 	return nil
 }
 
+func (c *Client) BoxQuiescent(ctx context.Context, workspace string) (bool, error) {
+	var out struct {
+		WorkspaceID string `json:"workspaceId"`
+		Quiescent   *bool  `json:"quiescent"`
+	}
+	q := url.Values{"workspaceId": {workspace}}
+	if err := c.call(ctx, http.MethodGet, "/v1/workspaces/box-quiescence?"+q.Encode(), nil, &out); err != nil {
+		return false, err
+	}
+	if out.WorkspaceID != workspace || out.Quiescent == nil {
+		return false, platform.ErrUnavailable
+	}
+	return *out.Quiescent, nil
+}
+
 func (c *Client) Health(ctx context.Context) error {
 	return c.call(ctx, http.MethodGet, "/healthz", nil, nil)
 }

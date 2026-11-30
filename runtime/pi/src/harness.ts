@@ -354,6 +354,15 @@ export class Harness {
     return { events: page, nextAfter: page.at(-1)?.id ?? after, hasMore: after + page.length < events.length };
   }
 
+  boxQuiescence(workspaceId: string) {
+    return this.serial(async () => {
+      const ws = this.prepared(workspaceId);
+      return { workspaceId, quiescent: this.health().status === 'ready' && !this.unconfirmedToolWork &&
+        ![...ws.journal.runs.values()].some(({ run }) => active(run.status) || run.status === 'outcome_unknown') &&
+        ![...ws.slots.values()].some(slot => slot.run || slot.maintenance) };
+    });
+  }
+
   drain(workspaceId: string) {
     const ws = this.prepared(workspaceId);
     return this.shutdown().then(() => ({ workspaceId: ws.id, status: 'drained' }));

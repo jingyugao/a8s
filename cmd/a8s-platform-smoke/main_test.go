@@ -7,11 +7,34 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jingyugao/a8s/agentpkg"
 	"github.com/jingyugao/a8s/platform"
 	"github.com/jingyugao/a8s/platform/platformconnect"
 )
+
+func TestIdleBoxRequiresExplicitCellboxBinding(t *testing.T) {
+	for _, key := range []string{"A8S_BOX_IDLE_AFTER", "A8S_CELLBOX_ID", "A8S_CELLBOX_OWNER_KEY", "CELLBOX_API_URL", "CELLBOX_CLIENT_ID", "CELLBOX_CLIENT_TOKEN", "A8S_BOX_URL", "A8S_CELLBOX_WAIT_PORT"} {
+		t.Setenv(key, "")
+	}
+	c := smokeConfig{workspace: "pi-smoke", boxURL: "http://box:8091", boxToken: "test-box-token"}
+	if err := c.configureIdleBox(); err != nil || c.boxLifecycle != nil {
+		t.Fatalf("default policy is not disabled: %v", err)
+	}
+	t.Setenv("A8S_BOX_IDLE_AFTER", "15m")
+	if err := c.configureIdleBox(); err == nil {
+		t.Fatal("enabled suspend for a plain Pod")
+	}
+	t.Setenv("A8S_CELLBOX_ID", "existing-box")
+	t.Setenv("A8S_CELLBOX_OWNER_KEY", "owner")
+	t.Setenv("CELLBOX_API_URL", "http://cellbox.test")
+	t.Setenv("CELLBOX_CLIENT_ID", "client")
+	t.Setenv("A8S_BOX_URL", c.boxURL)
+	if err := c.configureIdleBox(); err != nil || c.boxLifecycle == nil || c.boxIdleAfter != 15*time.Minute || c.bindings().Box.ID != "existing-box" {
+		t.Fatalf("idle policy did not configure the exact Box: %v", err)
+	}
+}
 
 func TestSmokePackageVerificationAndFixedReservation(t *testing.T) {
 	ctx := context.Background()

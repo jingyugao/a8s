@@ -23,6 +23,15 @@ type harnessFake struct {
 	cancel  func(context.Context, string) (p.RunReceipt, error)
 	events  func(context.Context, string, uint64) ([]p.HarnessEvent, error)
 	drain   func(context.Context, string) (bool, error)
+	quiet   func(context.Context, string) (bool, error)
+	power   p.BoxLifecycle
+}
+
+func (h *harnessFake) BoxQuiescent(ctx context.Context, id string) (bool, error) {
+	if h.quiet == nil {
+		return false, nil
+	}
+	return h.quiet(ctx, id)
 }
 
 func (h *harnessFake) Prepare(c context.Context, r p.PrepareRequest) error { return h.prepare(c, r) }
@@ -64,7 +73,7 @@ func setup(t *testing.T) (*p.Service, *storage.PlatformMemory, *harnessFake) {
 		events:  func(context.Context, string, uint64) ([]p.HarnessEvent, error) { return nil, nil },
 	}
 	s, err := p.NewService(store, func(context.Context, p.Workspace) (p.Runtime, error) {
-		return p.Runtime{Harness: h, BoxToken: "local-test", ContentRoot: "/content", SessionRoot: "/sessions"}, nil
+		return p.Runtime{Harness: h, BoxLifecycle: h.power, BoxToken: "local-test", ContentRoot: "/content", SessionRoot: "/sessions"}, nil
 	}, time.Second)
 	must(t, err)
 	return s, store, h

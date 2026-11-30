@@ -79,6 +79,7 @@ func (s *Service) SendMessage(ctx context.Context, req SendMessageRequest) (Run,
 	}
 	rid := sendKey(req.SessionID, req.RequestKey)
 	id := newID("run-")
+	afterWake := false
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	for range maxCASAttempts {
@@ -99,13 +100,18 @@ func (s *Service) SendMessage(ctx context.Context, req SendMessageRequest) (Run,
 		if session.Status != SessionReady {
 			return Run{}, ErrNotReady
 		}
-		if err := st.checkAdmission(); err != nil {
-			return Run{}, err
-		}
 		for _, r := range st.Runs {
 			if r.SessionID == req.SessionID && r.Active() {
 				return Run{}, fmt.Errorf("%w: session has an active or unresolved run", ErrConflict)
 			}
+		}
+		reload, err := s.wakeForAdmission(ctx, st, afterWake)
+		if err != nil {
+			return Run{}, err
+		}
+		if reload {
+			afterWake = true
+			continue
 		}
 		w := st.Workspace
 		rt, err := s.runtime(ctx, w)

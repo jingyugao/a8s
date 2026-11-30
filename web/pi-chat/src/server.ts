@@ -12,7 +12,9 @@ const endpoint = process.env.A8S_ENDPOINT ?? 'http://pi-smoke-platform:8092';
 const token = process.env.A8S_TOKEN;
 if (!token || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error('A8S_TOKEN and a valid PORT are required');
 const scope = { tenantId: process.env.A8S_TENANT ?? 'default', projectId: process.env.A8S_PROJECT ?? 'pi-smoke' };
-const client = createNodeA8sClient(endpoint, { headers: { authorization: `Bearer ${token}` }, requestTimeoutMs: 30_000 });
+const requestTimeoutMs = Number(process.env.A8S_REQUEST_TIMEOUT_MS ?? 30_000);
+if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > 300_000) throw new Error('Invalid A8S_REQUEST_TIMEOUT_MS');
+const client = createNodeA8sClient(endpoint, { headers: { authorization: `Bearer ${token}` }, requestTimeoutMs });
 const streams = new Set<AbortController>();
 
 function json(res: ServerResponse, value: unknown, status = 200) {

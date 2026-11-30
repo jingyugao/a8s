@@ -55,6 +55,7 @@ func (s *Service) CreateSession(ctx context.Context, req CreateSessionRequest) (
 		return Session{}, err
 	}
 	rid := RequestID{Kind: RequestCreateSession, Key: req.RequestKey}
+	afterWake := false
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	for range maxCASAttempts {
@@ -72,8 +73,13 @@ func (s *Service) CreateSession(ctx context.Context, req CreateSessionRequest) (
 		if _, used := st.Sessions[id]; used {
 			return Session{}, ErrConflict
 		}
-		if err := st.checkAdmission(); err != nil {
+		reload, err := s.wakeForAdmission(ctx, st, afterWake)
+		if err != nil {
 			return Session{}, err
+		}
+		if reload {
+			afterWake = true
+			continue
 		}
 		w := st.Workspace
 		rt, err := s.runtime(ctx, w)

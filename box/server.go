@@ -227,7 +227,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		respond(w, map[string]bool{"healthy": true}, nil)
+		respond(w, struct {
+			Healthy     bool   `json:"healthy"`
+			WorkspaceID string `json:"workspaceId"`
+		}{true, s.cfg.WorkspaceID}, nil)
 	})
 	mux.HandleFunc("POST /v1/execute", s.executeHTTP)
 	mux.HandleFunc("GET /v1/executions/{id}", s.executionHTTP)

@@ -35,10 +35,11 @@ func ValidBearerToken(token string) bool {
 }
 
 type BoxConnection struct {
-	Endpoint string `json:"endpoint"`
-	Token    string `json:"token"`
-	ID       string `json:"boxId,omitempty"`
-	Epoch    uint64 `json:"epoch,omitempty"`
+	Endpoint    string `json:"endpoint"`
+	Token       string `json:"token"`
+	ID          string `json:"boxId,omitempty"`
+	Epoch       uint64 `json:"epoch,omitempty"`
+	ContentRoot string `json:"contentRoot,omitempty"` // optional alternate path to the same content in the Box
 }
 
 type PrepareRequest struct {
@@ -90,9 +91,20 @@ type HarnessEvent struct {
 // The resolver must be bounded by the supplied context and do no mutations.
 type RuntimeResolver func(context.Context, Workspace) (Runtime, error)
 
+// BoxLifecycle acts on the provisioned Box behind the fixed Workspace binding.
+// A mutation whose result is unconfirmed must not return ErrRejected. Suspension
+// returning ErrRejected must leave the Box verified running (or not have submitted
+// a mutation). EnsureRunning must verify readiness at the stable Box endpoint.
+type BoxLifecycle interface {
+	Suspend(context.Context) error
+	EnsureRunning(context.Context) error
+}
+
 type Runtime struct {
-	Harness     Harness
-	BoxToken    string
-	ContentRoot string
-	SessionRoot string
+	Harness        Harness
+	BoxLifecycle   BoxLifecycle
+	BoxToken       string
+	BoxContentRoot string // optional Box-side path to ContentRoot
+	ContentRoot    string
+	SessionRoot    string
 }

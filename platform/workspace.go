@@ -131,7 +131,7 @@ func (s *Service) CreateWorkspace(ctx context.Context, req CreateWorkspaceReques
 		} else if err != nil {
 			return Workspace{}, err
 		}
-		callErr := rt.Harness.Prepare(ctx, PrepareRequest{WorkspaceID: w.ID, Box: BoxConnection{Endpoint: w.Box.Endpoint, Token: rt.BoxToken, ID: w.Box.ID, Epoch: w.Box.Epoch}, ContentRoot: filepath.Clean(rt.ContentRoot), SessionRoot: filepath.Clean(rt.SessionRoot)})
+		callErr := rt.Harness.Prepare(ctx, PrepareRequest{WorkspaceID: w.ID, Box: BoxConnection{Endpoint: w.Box.Endpoint, Token: rt.BoxToken, ID: w.Box.ID, Epoch: w.Box.Epoch, ContentRoot: rt.BoxContentRoot}, ContentRoot: filepath.Clean(rt.ContentRoot), SessionRoot: filepath.Clean(rt.SessionRoot)})
 		baseline := uint64(0)
 		if callErr == nil {
 			// A fixed-binding smoke Platform may be recreated against an existing
@@ -233,6 +233,16 @@ func (s *Service) finishOperation(ctx context.Context, key Key, op Operation, ca
 			// Unknown sync may have activated the desired version. Old content is
 			// retained, but no new dispatch is safe until the version is confirmed.
 			w.VersionUncertain = result == OperationUnknown
+		case OperationSuspend, OperationResume:
+			switch result {
+			case OperationSucceeded:
+				w.BoxPower = BoxAwake
+				if op.Kind == OperationSuspend {
+					w.BoxPower = BoxSuspended
+				}
+			case OperationUnknown:
+				w.BoxPower = BoxUnknown
+			}
 		case OperationDrain:
 			w.Status = WorkspaceBlocked
 			if result == OperationSucceeded {
@@ -284,6 +294,9 @@ func (s *Service) reconcileWorkspace(ctx context.Context, key Key, retryRejected
 		}
 		if w.DesiredVersionID == w.AvailableVersionID {
 			return w, nil
+		}
+		if w.BoxPower != BoxAwake {
+			return w, ErrNotReady // publishing content does not wake an idle Box
 		}
 		prior := st.Operations[w.OperationID]
 		if prior.Status == OperationRunning || pendingAdmission(st) {
@@ -338,7 +351,7 @@ func pendingAdmission(st WorkspaceState) bool {
 
 func (st WorkspaceState) checkAdmission() error {
 	w := st.Workspace
-	if w.Status != WorkspaceReady || w.DesiredState != Online || w.AvailableVersionID == "" || w.VersionUncertain || st.Operations[w.OperationID].Status == OperationRunning {
+	if w.Status != WorkspaceReady || w.DesiredState != Online || w.BoxPower != BoxAwake || w.AvailableVersionID == "" || w.VersionUncertain || st.Operations[w.OperationID].Status == OperationRunning {
 		return ErrNotReady
 	}
 	return nil
@@ -447,7 +460,7 @@ func (s *Service) SetWorkspaceDesiredState(ctx context.Context, req SetWorkspace
 			w.Revision++
 			return w, nil
 		}
-		if req.DesiredState == Online || w.Status != WorkspaceReady || st.Operations[w.OperationID].Status == OperationRunning || pendingAdmission(st) {
+		if req.DesiredState == Online || w.Status != WorkspaceReady || w.BoxPower != BoxAwake || st.Operations[w.OperationID].Status == OperationRunning || pendingAdmission(st) {
 			return w, ErrNotReady
 		}
 		for _, run := range st.Runs {
