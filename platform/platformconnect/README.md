@@ -2,6 +2,12 @@
 
 `platformconnect.New(Options)` builds the single-replica domain service with the supplied Store and RuntimeResolver. `Handler.Register` mounts the generated Agent, Workspace, Session, and Run services on a `*http.ServeMux`. The host schedules `Handler.Service().ReconcileExecution` and `ReconcilePendingVersion` independently of subscribers. No client request provisionally substitutes another binding for a missing runtime.
 
+`platformconnect.NewThreads(ThreadOptions)` serves an explicitly registered
+durable Workspace with read-only Workspace discovery and the Session and Run
+services. Use Workspace ID for Session creation. `SendMessage` acknowledges
+the persisted queue entry and the gateway reads ordered public events from
+the durable backend. See [Durable Pi Threads](../../cmd/a8s-pi-durable/README.md).
+
 - **Authorization:** supply an `Authorizer` that authenticates the caller and authorizes the supplied scope, RPC procedure and resource. Lists and streams authorize the whole collection/target, including its descendants. Workspace creation checks both the proposed Workspace and its Agent. Session creation through an Agent checks its resolved default Workspace too. Name-based grants must be consistent with ID-based grants. Errors from the authorizer, store, runtime and hooks are projected using fixed messages, not forwarded verbatim.
 - **Publish:** supply `VerifyPackage` to enforce the authorized package source, verify both digests and package contents (e.g. `agentpkg.InspectLayout` / `MaterializeLayout` for a trusted OCI layout), and return the parsed sandbox declaration. Only verified immutable content may be made available to runtime roots. A committed replay uses the original verification instead of fetching again. Agent IDs default to a deterministic function of the exact name within scope; supply `AgentIDForName` for preexisting IDs.
 - **Create Workspace:** the name is the scoped Workspace ID. `ReserveBindings` must make an atomic, idempotent, exclusive reservation. The domain still checks exclusivity and epoch and dispatches prepare only after persisting intent; the host owns cleanup of uncommitted reservations. For `followLatest`, the Agent version may advance between reservation and the domain CAS; the resolver must check that the actual Box version's sandbox fits the reserved Box before returning a runtime. Binding IDs on the wire are opaque, not endpoints. A drained Workspace is projected as `DRAINING` with condition `drained`; no proof of writer stop exists yet. Reopening it is not supported.

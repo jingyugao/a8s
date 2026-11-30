@@ -21,6 +21,10 @@ pnpm start
 
 The listener defaults to `127.0.0.1:8080` (`A8S_HARNESS_HOST`, `A8S_HARNESS_PORT`). `GET /healthz` reports `unprepared` until Platform supplies a binding. With no model configured, session construction, reload, and recovery still work; a submitted prompt terminates as `failed`. To select a built-in model explicitly, inject all of `A8S_MODEL_PROVIDER`, `A8S_MODEL_ID`, and `A8S_MODEL_API_KEY` through the host. Set `A8S_MODELS_PATH` to an absolute, platform-owned `models.json` for a compatible custom provider. The runtime does not load a user's Pi credentials or model configuration.
 
+## Durable Pi worker
+
+`pnpm build` produces `dist/durable-main.js` for the Go durable worker. Each process runs one claimed Run from its own private state root and uses the model environment described above. The parent passes the Box binding and Run input on stdin, and stages the committed native JSONL under `sessions/<sessionId>.jsonl` with the saved Pi leaf. The subprocess reports public events, requests a durable dispatch acknowledgement before each Box command or file mutation, and flushes the native snapshot before returning a successful terminal result. Packages for this entry point must omit MCP configuration.
+
 ### Real Box local contract test
 
 After installing dependencies, run `pnpm test:local` from `runtime/pi`. This separate suite requires Linux with the Box prerequisites in `box/README.md`, a local Go toolchain matching `go.mod`, and the Box's Go dependencies already in the module cache (`go mod download golang.org/x/sys` from the repository root if needed). The test build is offline, and the Box binary, process state, materializations and Workspace are temporary. Both HTTP listeners use kernel-selected loopback ports and throwaway tokens. The real Pi SDK uses a scripted in-memory model stream; no model provider, cluster, deployment or credentials are needed.

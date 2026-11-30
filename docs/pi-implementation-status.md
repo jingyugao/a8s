@@ -3,7 +3,7 @@
 Status recorded on **2026-11-27**. This is an experimental P0/P1 implementation,
 not the supported Codex runtime described in the main project guides.
 
-## Scope implemented
+## Fixed Harness mode
 
 The new Pi path fixes `ServiceKind` to `pod`. One Workspace owns exactly one
 Harness binding and one Box binding. Multiple Sessions share that pair; one
@@ -96,10 +96,18 @@ manual validation, not a production installation or automated live CI suite.
 A fixed-binding Platform can opt into [Cellbox checkpoint/restore](pi-cellbox-idle.md)
 for a pre-provisioned Box. The default k3s smoke Deployment remains unchanged.
 
+## Optional PostgreSQL Thread mode
+
+The [durable Pi gateway and Worker](../cmd/a8s-pi-durable/README.md) share a
+PostgreSQL queue, a committed Pi snapshot per Session, and an event stream for
+a pre-provisioned Workspace. A different Worker can run the next turn using the
+same Box. Lease expiry holds the Workspace until an operator confirms isolation.
+This mode uses a pinned AgentVersion and a running Box. See the
+[Thread design](../plan/pi-durable-thread-workers.md) for transaction boundaries.
+
 ## Remaining work
 
-- Production PostgreSQL Store driver and migration verification; the checked SQL
-  schema alone is not a durable running installation.
+- PostgreSQL Store support for the full Agent publishing and Workspace lifecycle.
 - Kubernetes/Cellbox provisioning and exclusive storage wiring.
 - OCI fetching in Harness/Box; verified Agent Package v2 materialization is shared by
   Platform, Harness, and Box.

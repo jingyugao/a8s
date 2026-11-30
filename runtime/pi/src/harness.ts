@@ -1,8 +1,8 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import type { SessionManager, AgentSessionEvent } from '@earendil-works/pi-coding-agent';
-import { boxFault, HttpBoxClient, type BoxOptions, type ToolScope } from './box.ts';
+import { boxFault, HttpBoxClient, type BoxOptions, type ToolDispatch, type ToolScope } from './box.ts';
 import { Journal, syncFile, type RunState } from './journal.ts';
 import { openManager, recoverLeaf, type SessionEngine, type SessionFactory } from './pi-session.ts';
 import {
@@ -17,6 +17,19 @@ interface Options {
   sessionFactory: SessionFactory;
   mcpOrigins?: ReadonlySet<string>;
   redact?: readonly string[];
+  durable?: {
+    restoreLeaf?: string | null;
+    recoveryNote?: string;
+    beforeDispatch(dispatch: ToolDispatch): Promise<void>;
+    onEvent(event: Event): void;
+  };
+}
+
+export interface DurableResult {
+  status: Exclude<RunStatus, 'accepted' | 'running'>;
+  code?: string;
+  quiescent: boolean;
+  leafId?: string | null;
 }
 
 interface Prepare {
@@ -50,6 +63,7 @@ type Execution = {
   abortedAtSettle: boolean;
   pendingTools: Set<string>;
   toolsSettled?: () => void;
+  messageId?: string;
   closed: boolean;
 };
 
@@ -65,6 +79,8 @@ type Workspace = {
 
 function sameVersion(a: Version, b: Version) { return a.id === b.id && a.digest === b.digest && a.sourcePath === b.sourcePath; }
 const inRoot = (root: string, path: string) => path === root || path.startsWith(root + sep);
+const TRUNCATED = '\n[Event text truncated]';
+const MAX_DURABLE_MESSAGE_BYTES = 128 * 1024;
 
 async function checkDirectory(path: string) {
   if ((await realpath(path)) !== path || !(await lstat(path)).isDirectory()) throw bad('Expected a canonical directory');
@@ -161,6 +177,7 @@ export class Harness {
       await journalSafe(path);
       const journal = new Journal(path, input.workspaceId);
       if (journal.workspaceId !== input.workspaceId) throw conflict('Session root belongs to another Workspace');
+      if (this.options.durable && (journal.sessions.size || journal.runs.size)) throw conflict('Durable execution requires fresh local state');
       syncFile(sessionRoot);
       const ws: Workspace = { id: input.workspaceId, box, journal, sessionDir, agentDir, slots: new Map(), verifiedOnBox: new Set() };
       for (const [id, initial] of journal.sessions) ws.slots.set(id, { id, initial });
@@ -241,7 +258,7 @@ export class Harness {
 
   private async validate(version: Version) {
     await validateVersion(this.options.contentRoot, version);
-    await loadMcpConfig(version, this.egress);
+    await loadMcpConfig(version, this.egress, this.options.durable === undefined);
   }
 
   private assertImmutable(ws: Workspace, candidate: Version) {
@@ -255,7 +272,10 @@ export class Harness {
     return slot;
   }
 
-  private manager(ws: Workspace, slot: Slot) { return slot.manager ??= openManager(ws.sessionDir, slot.id); }
+  private manager(ws: Workspace, slot: Slot) {
+    const durable = this.options.durable;
+    return slot.manager ??= openManager(ws.sessionDir, slot.id, durable && { leafId: durable.restoreLeaf });
+  }
 
   private async load(ws: Workspace, slot: Slot, version: Version) {
     if (slot.engine && slot.version?.id === version.id) return;
@@ -272,6 +292,7 @@ export class Harness {
     } else {
       slot.engine = await this.options.sessionFactory({
         manager: this.manager(ws, slot), version, agentDir: ws.agentDir, box: ws.box, egress: this.egress,
+        recoveryNote: this.options.durable?.recoveryNote,
         scopeFor: (toolCallId) => this.toolScope(ws, slot, toolCallId),
         onMcpUncertain: (toolCallId) => { if (slot.run) this.markUnknown(ws, slot, slot.run, toolCallId); },
       });
@@ -321,6 +342,30 @@ export class Harness {
       .then(() => this.execute(ws, slot, execution, input.text))
       .catch(() => { this.fatal = true; }); // Journal/volume failure closes admission; never pretend a terminal status was persisted.
     return run;
+  }
+
+  async runDurable(input: Start, version: Version, signal: AbortSignal): Promise<DurableResult> {
+    if (!this.options.durable) throw new Error('Durable execution is disabled');
+    const cancelled: DurableResult = { status: 'cancelled', code: 'CANCEL_REQUESTED', quiescent: true };
+    if (signal.aborted) return cancelled;
+    await this.create(input.workspaceId, input.sessionId, version);
+    if (signal.aborted) return cancelled;
+    this.start(input);
+    const ws = this.prepared(input.workspaceId);
+    const slot = this.slot(ws, input.sessionId);
+    const cancel = () => { this.cancel(input.runId); };
+    signal.addEventListener('abort', cancel, { once: true });
+    try { await slot.run!.task; }
+    finally { signal.removeEventListener('abort', cancel); }
+
+    const run = this.get(input.runId);
+    if (run.status === 'accepted' || run.status === 'running' || this.health().status === 'unavailable') {
+      return { status: 'outcome_unknown', code: 'HARNESS_UNAVAILABLE', quiescent: false };
+    }
+    return {
+      status: run.status, code: run.outcome?.code, quiescent: run.status !== 'outcome_unknown',
+      leafId: run.status === 'completed' ? this.manager(ws, slot).getLeafId() : undefined,
+    };
   }
 
   get(runId: string): Run {
@@ -388,12 +433,24 @@ export class Harness {
   }
 
   private toolScope(ws: Workspace, slot: Slot, toolCallId: string): ToolScope {
-    const execution = slot.run;
-    if (!execution?.prompting || execution.settled || execution.cancelled || execution.unknown || this.fatal) throw new Error('No active Run for Box tool');
+    const activeRun = () => {
+      const execution = slot.run;
+      if (!execution?.prompting || execution.settled || execution.cancelled || execution.unknown || this.fatal) {
+        throw new Error('No active Run for Box tool');
+      }
+      return execution;
+    };
+    const execution = activeRun();
     const { runId, sessionId } = execution.state.run;
+    const durable = this.options.durable;
     return {
       runId, sessionId, version: execution.version, toolCallId,
       executionSubmitted: (executionId) => this.emit(ws, execution, 'tool.execution_submitted', { toolCallId, executionId }),
+      beforeDispatch: durable && (async (dispatch) => {
+        activeRun();
+        await durable.beforeDispatch(dispatch);
+        activeRun();
+      }),
       unknown: (executionId) => this.markUnknown(ws, slot, execution, toolCallId, executionId),
     };
   }
@@ -495,12 +552,14 @@ export class Harness {
 
   private recordPiEvent(ws: Workspace, execution: Execution, event: AgentSessionEvent) {
     const emit = (type: string, payload?: Event['payload']) => this.emit(ws, execution, type, payload);
+    const message = () => this.options.durable ? { messageId: execution.messageId ??= randomUUID() } : {};
     if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
-      emit('message.delta', { text: this.text(ws, event.assistantMessageEvent.delta) });
+      emit('message.delta', { ...message(), text: this.text(ws, event.assistantMessageEvent.delta, true) });
     } else if (event.type === 'message_end' && event.message.role === 'user') {
       emit('message.completed', { role: 'user', text: this.text(ws, blocks(event.message.content)) });
     } else if (event.type === 'message_end' && event.message.role === 'assistant') {
-      emit('message.completed', { text: this.text(ws, blocks(event.message.content)), stopReason: event.message.stopReason });
+      emit('message.completed', { ...message(), text: this.text(ws, blocks(event.message.content), true), stopReason: event.message.stopReason });
+      execution.messageId = undefined;
       const { input, output, cacheRead, cacheWrite, totalTokens } = event.message.usage;
       emit('usage.recorded', { input, output, cacheRead, cacheWrite, totalTokens });
     } else if (event.type === 'tool_execution_start') {
@@ -517,16 +576,24 @@ export class Harness {
     }
   }
 
-  private text(ws: Workspace, text: string) {
+  private text(ws: Workspace, text: string, assistant = false) {
     for (const token of [ws.box.options.token, ...(this.options.redact ?? [])]) {
       if (token) text = text.replaceAll(token, '[redacted]');
     }
-    return text.length > 4096 ? `${text.slice(0, 4096)}\n[Event text truncated]` : text;
+    if (!this.options.durable || !assistant) return text.length > 4096 ? text.slice(0, 4096) + TRUNCATED : text;
+    if (Buffer.byteLength(text) <= MAX_DURABLE_MESSAGE_BYTES) return text;
+    const bytes = Buffer.from(text);
+    let end = MAX_DURABLE_MESSAGE_BYTES - Buffer.byteLength(TRUNCATED);
+    // Stop at the start of the first incomplete UTF-8 character.
+    while ((bytes[end] & 0xc0) === 0x80) end--;
+    return bytes.toString('utf8', 0, end) + TRUNCATED;
   }
 
   private emit(ws: Workspace, execution: Execution, type: string, payload: Event['payload'] = {}) {
     const { workspaceId, sessionId, runId, agentVersionId } = execution.state.run;
-    ws.journal.append({ kind: 'event', event: ws.journal.event({ workspaceId, sessionId, runId, agentVersionId }, type, payload) });
+    const event = ws.journal.event({ workspaceId, sessionId, runId, agentVersionId }, type, payload);
+    if (this.options.durable) this.options.durable.onEvent(event);
+    else ws.journal.append({ kind: 'event', event });
   }
 
   private saveRun(ws: Workspace, state: RunState, type: string) {

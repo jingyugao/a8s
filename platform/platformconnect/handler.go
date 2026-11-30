@@ -85,9 +85,11 @@ type Options struct {
 }
 
 type Handler struct {
-	o       Options
-	service *platform.Service
-	cursors cursorCodec
+	o         Options
+	service   *platform.Service
+	threads   DurableThreads
+	workspace platform.Key
+	cursors   cursorCodec
 }
 
 var (
@@ -98,8 +100,21 @@ var (
 )
 
 func New(o Options) (*Handler, error) {
-	if o.Authorize == nil || len(o.CursorKey) != 32 || o.EventPollInterval < 0 {
-		return nil, errors.New("platform Connect requires an authorizer, a 32-byte cursor key and a nonnegative poll interval")
+	h, err := newHandler(o)
+	if err != nil {
+		return nil, err
+	}
+	h.service, err = platform.NewService(o.Store, o.Runtime, h.o.CallTimeout)
+	if err != nil {
+		return nil, err
+	}
+	h.threads = harnessThreads{h.service, o.Store}
+	return h, nil
+}
+
+func newHandler(o Options) (*Handler, error) {
+	if o.Authorize == nil || len(o.CursorKey) != 32 || o.EventPollInterval < 0 || o.CallTimeout < 0 {
+		return nil, errors.New("platform Connect requires an authorizer, a 32-byte cursor key and nonnegative timeouts")
 	}
 	if o.EventPollInterval == 0 {
 		o.EventPollInterval = 250 * time.Millisecond
@@ -107,18 +122,14 @@ func New(o Options) (*Handler, error) {
 	if o.CallTimeout == 0 {
 		o.CallTimeout = 10 * time.Second
 	}
-	service, err := platform.NewService(o.Store, o.Runtime, o.CallTimeout)
-	if err != nil {
-		return nil, err
-	}
 	var cursors cursorCodec
 	copy(cursors[:], o.CursorKey)
 	o.CursorKey = nil
-	return &Handler{o: o, service: service, cursors: cursors}, nil
+	return &Handler{o: o, cursors: cursors}, nil
 }
 
-// Service is the domain instance used by the RPCs. Hosts schedule reconciliation
-// on it independently of clients; the RPC adapter does not own a background worker.
+// Service is the fixed-binding domain instance, or nil for NewThreads. Hosts
+// schedule reconciliation and workers independently of connected clients.
 func (h *Handler) Service() *platform.Service { return h.service }
 
 func (h *Handler) Register(mux *http.ServeMux) {
@@ -130,8 +141,14 @@ func (h *Handler) Register(mux *http.ServeMux) {
 		}
 	})
 	opts := []connect.HandlerOption{connect.WithReadMaxBytes(1 << 20), connect.WithInterceptors(deadline)}
-	mux.Handle(rpc.NewAgentServiceHandler(h, opts...))
-	mux.Handle(rpc.NewWorkspaceServiceHandler(h, opts...))
+	if h.service != nil {
+		mux.Handle(rpc.NewAgentServiceHandler(h, opts...))
+		mux.Handle(rpc.NewWorkspaceServiceHandler(h, opts...))
+	} else {
+		_, discover := rpc.NewWorkspaceServiceHandler(h, opts...)
+		mux.Handle(rpc.WorkspaceServiceGetWorkspaceProcedure, discover)
+		mux.Handle(rpc.WorkspaceServiceListWorkspacesProcedure, discover)
+	}
 	mux.Handle(rpc.NewSessionServiceHandler(h, opts...))
 	mux.Handle(rpc.NewRunServiceHandler(h, opts...))
 }
@@ -149,6 +166,9 @@ func (h *Handler) authorize(ctx context.Context, req connect.AnyRequest, s *pb.S
 func (h *Handler) check(ctx context.Context, req connect.AnyRequest, scope platform.Scope, target resource) error {
 	err := h.o.Authorize(ctx, Authorization{scope, req.Spec().Procedure, target.kind, target.id, req.Header().Clone()})
 	if err == nil {
+		if h.workspace.ID != "" && (scope != h.workspace.Scope || target.kind == "workspace" && target.id != h.workspace.ID) {
+			return failure(connect.CodePermissionDenied, "forbidden", "access denied")
+		}
 		return nil
 	}
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
@@ -167,12 +187,15 @@ func (h *Handler) childWorkspace(ctx context.Context, scope platform.Scope, targ
 	var w platform.Key
 	var err error
 	if target.kind == "session" {
-		w, err = h.o.Store.WorkspaceForSession(ctx, scope, target.id)
+		w, err = h.threads.WorkspaceForSession(ctx, scope, target.id)
 	} else {
-		w, err = h.o.Store.WorkspaceForRun(ctx, scope, target.id)
+		w, err = h.threads.WorkspaceForRun(ctx, scope, target.id)
 	}
 	if err == nil && (w.Scope != scope || w.Validate() != nil) {
 		return platform.Key{}, platform.ErrUnavailable
+	}
+	if err == nil && h.workspace.ID != "" && w != h.workspace {
+		return platform.Key{}, platform.ErrNotFound
 	}
 	return w, err
 }

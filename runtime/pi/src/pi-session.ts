@@ -1,13 +1,13 @@
-import { lstatSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { InMemoryCredentialStore } from '@earendil-works/pi-ai';
 import {
   createAgentSession, ModelRuntime, SessionManager, SettingsManager, stripFrontmatter,
   type AgentSession, type AgentSessionEvent, type CreateAgentSessionOptions,
 } from '@earendil-works/pi-coding-agent';
 import { readCommitted, syncFile } from './journal.ts';
-import { id, isNotFound, type Version } from './protocol.ts';
+import { id, isNotFound, localPath, type Version } from './protocol.ts';
 import { logicalVersionRoot, VersionedResourceLoader } from './resources.ts';
 import { createRemoteTools, WORKSPACE_CWD } from './remote-tools.ts';
 import type { HttpBoxClient, ToolScope } from './box.ts';
@@ -28,6 +28,7 @@ export interface SessionOptions {
   agentDir: string;
   version: Version;
   egress: ReadonlySet<string>;
+  recoveryNote?: string;
   box: HttpBoxClient;
   scopeFor(toolCallId: string): ToolScope;
   onMcpUncertain(toolCallId: string): void;
@@ -40,14 +41,29 @@ export async function offlineModelRuntime(modelsPath: string | null = null): Pro
   return ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath, refreshOnCreate: false });
 }
 
+export async function configuredModel(env: NodeJS.ProcessEnv): Promise<ModelOptions> {
+  const modelsPath = env.A8S_MODELS_PATH ? resolve(localPath(env.A8S_MODELS_PATH, 'A8S_MODELS_PATH')) : null;
+  const modelRuntime = await offlineModelRuntime(modelsPath);
+  // Resolve model selection without reading a developer's local Pi profile.
+  const provider = env.A8S_MODEL_PROVIDER;
+  const modelId = env.A8S_MODEL_ID;
+  const apiKey = env.A8S_MODEL_API_KEY;
+  if (!provider && !modelId && !apiKey) return { modelRuntime };
+  if (!provider || !modelId || !apiKey) throw new Error('Incomplete model configuration');
+  const model = modelRuntime.getModel(provider, modelId);
+  if (!model) throw new Error('Unknown configured model');
+  await modelRuntime.setRuntimeApiKey(provider, apiKey);
+  return { modelRuntime, model };
+}
+
 export function piSessionFactory(resolveModel: () => Promise<ModelOptions>): SessionFactory {
-  return async ({ manager, agentDir, version, egress, box, scopeFor, onMcpUncertain }) => {
+  return async ({ manager, agentDir, version, egress, box, scopeFor, onMcpUncertain, recoveryNote }) => {
     const settings = SettingsManager.inMemory({
       defaultTools: ['read', 'write', 'edit', 'bash', 'find', 'ls', 'grep', 'codemode', 'tool_search'],
       cacheWarming: 'off', retry: { enabled: false, provider: { maxRetries: 0 } }, compaction: { enabled: false },
     });
     settings.setProjectTrusted(false);
-    const loader = new VersionedResourceLoader({ version, agentDir, settings, egress, onMcpUncertain });
+    const loader = new VersionedResourceLoader({ version, agentDir, settings, egress, onMcpUncertain, recoveryNote });
     await loader.reload();
     const { session } = await createAgentSession({
       ...await resolveModel(), cwd: WORKSPACE_CWD, agentDir, settingsManager: settings,
@@ -112,7 +128,7 @@ class PiSession implements SessionEngine {
 }
 
 /** Stable platform ID and path, even before the first prompt. Pi owns subsequent JSONL entries. */
-export function openManager(sessionDir: string, sessionId: string): SessionManager {
+export function openManager(sessionDir: string, sessionId: string, restore?: { leafId: string | null | undefined }): SessionManager {
   const path = join(sessionDir, `${id(sessionId, 'sessionId')}.jsonl`);
   let present = false;
   try {
@@ -122,7 +138,10 @@ export function openManager(sessionDir: string, sessionId: string): SessionManag
   } catch (error) {
     if (!isNotFound(error)) throw error;
   }
-  if (present) {
+  if (restore && present !== (restore.leafId !== undefined)) throw new Error('Unexpected Pi snapshot state');
+  if (present && restore) {
+    if (readFileSync(path).at(-1) !== 10) throw new Error('Incomplete Pi snapshot');
+  } else if (present) {
     if (!readCommitted(path).length) throw new Error('Missing Pi session header');
   } else {
     // Write the SDK's own header so open() recognizes a materialized empty session with this ID.
@@ -134,6 +153,9 @@ export function openManager(sessionDir: string, sessionId: string): SessionManag
   }
   const manager = SessionManager.open(path, sessionDir, WORKSPACE_CWD);
   if (manager.getSessionId() !== sessionId || manager.getHeader()?.cwd !== WORKSPACE_CWD) throw new Error('Pi session identity mismatch');
+  // Pi opens the last file entry. The committed branch can point at an earlier entry.
+  if (restore?.leafId === null) manager.resetLeaf();
+  else if (restore?.leafId !== undefined) manager.branch(restore.leafId);
   return manager;
 }
 

@@ -82,9 +82,13 @@ func (h *Handler) GetWorkspace(ctx context.Context, req *connect.Request[pb.GetW
 	if err != nil {
 		return nil, err
 	}
-	w, err := h.service.GetWorkspace(ctx, key(scope, m.WorkspaceId))
+	workspace := key(scope, m.WorkspaceId)
+	w, err := h.threads.Workspace(ctx, workspace)
 	if err != nil {
 		return nil, rpcError(err)
+	}
+	if w.Key != workspace {
+		return nil, rpcError(platform.ErrUnavailable)
 	}
 	return connect.NewResponse(&pb.GetWorkspaceResponse{Workspace: workspaceMessage(w)}), nil
 }
@@ -99,10 +103,27 @@ func (h *Handler) ListWorkspaces(ctx context.Context, req *connect.Request[pb.Li
 	if err != nil {
 		return nil, err
 	}
-	a := audience{scope: scope, kind: "workspaces", id: m.AgentId}
+	a := audience{scope: scope, kind: "workspaces", id: m.AgentId, workspaceID: h.workspace.ID}
 	p, err := h.page(a, m.PageSize, m.PageToken)
 	if err != nil {
 		return nil, rpcError(err)
+	}
+	if h.workspace.ID != "" {
+		if m.AgentId != "" && platform.ValidateID(m.AgentId) != nil {
+			return nil, rpcError(platform.ErrInvalid)
+		}
+		w, err := h.threads.Workspace(ctx, h.workspace)
+		if err != nil {
+			return nil, rpcError(err)
+		}
+		if w.Key != h.workspace {
+			return nil, rpcError(platform.ErrUnavailable)
+		}
+		out := &pb.ListWorkspacesResponse{}
+		if p.after < w.ID && (m.AgentId == "" || m.AgentId == w.AgentID) {
+			out.Workspaces = []*pb.Workspace{workspaceMessage(w)}
+		}
+		return connect.NewResponse(out), nil
 	}
 	var keys []platform.Key
 	if m.AgentId == "" {

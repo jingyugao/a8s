@@ -36,15 +36,9 @@ func (h *Handler) SubscribeEvents(ctx context.Context, req *connect.Request[pb.S
 	first := true
 	for ctx.Err() == nil {
 		pageCtx, cancel := context.WithTimeout(ctx, h.o.CallTimeout)
-		events, err := h.service.QueryEvents(pageCtx, q)
-		var st platform.WorkspaceState
-		if err == nil && len(events) != 0 {
-			// Read the identity and terminal outcome once per batch. The
-			// records referenced by committed events cannot be removed/rebound.
-			st, err = h.o.Store.LoadWorkspace(pageCtx, q.Workspace)
-			if err == nil && st.Workspace.Key != q.Workspace {
-				err = platform.ErrUnavailable
-			}
+		events, st, err := h.threads.QueryEventPage(pageCtx, q)
+		if err == nil && len(events) != 0 && st.Workspace.Key != q.Workspace {
+			err = platform.ErrUnavailable
 		}
 		cancel()
 		if err != nil {
@@ -60,6 +54,9 @@ func (h *Handler) SubscribeEvents(ctx context.Context, req *connect.Request[pb.S
 		for _, e := range events {
 			if ctx.Err() != nil {
 				return rpcError(ctx.Err())
+			}
+			if e.ID <= q.After || q.SessionID != "" && e.SessionID != q.SessionID || q.RunID != "" && e.RunID != q.RunID {
+				return failure(connect.CodeDataLoss, "invalid_event", "stored event does not belong to the requested stream")
 			}
 			id := h.cursors.encode(a, strconv.FormatUint(e.ID, 10))
 			out, err := eventMessage(e, id, st)
@@ -219,7 +216,7 @@ func eventMessage(e platform.Event, id string, st platform.WorkspaceState) (*pb.
 			m.ID = m.MessageID
 		}
 		out.Type, out.Payload = pb.EventType_EVENT_TYPE_MESSAGE_COMPLETED, &pb.Event_Message{Message: &pb.SessionMessage{Id: m.ID, ParentId: m.ParentID, RunId: e.RunID, Text: m.Text, Role: role, CreatedAt: out.CreatedAt}}
-	case "tool.started", "tool.output", "tool.completed":
+	case "tool.started", "tool.output", "tool.completed", "tool.outcome_unknown":
 		var t struct {
 			ToolCallID, Name, ToolName, Output, Text, ArtifactID string
 			InputSummary, Detail                                 string
@@ -244,6 +241,9 @@ func eventMessage(e platform.Event, id string, st platform.WorkspaceState) (*pb.
 		if t.Error != nil {
 			tool.Error = outcomeDetail(t.Error.Code)
 		}
+		if e.Type == "tool.outcome_unknown" {
+			tool.Error = &pb.ErrorDetail{Code: "tool_outcome_unknown", Message: "tool execution outcome unknown"}
+		}
 		if tool.Error == nil && (t.Error != nil || t.IsError) {
 			tool.Error = &pb.ErrorDetail{Code: "tool_failed", Message: "tool execution failed"}
 		}
@@ -252,7 +252,7 @@ func eventMessage(e platform.Event, id string, st platform.WorkspaceState) (*pb.
 			out.Type = pb.EventType_EVENT_TYPE_TOOL_STARTED
 		case "tool.output":
 			out.Type = pb.EventType_EVENT_TYPE_TOOL_OUTPUT
-		case "tool.completed":
+		case "tool.completed", "tool.outcome_unknown":
 			out.Type = pb.EventType_EVENT_TYPE_TOOL_COMPLETED
 		}
 		out.Payload = &pb.Event_Tool{Tool: tool}

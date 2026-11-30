@@ -1,4 +1,5 @@
--- Proposed persistence for the Pi Platform Store. No runtime applies this DDL.
+-- Persistence for the Pi Platform, including the opt-in durable Thread mode.
+-- No runtime applies this DDL. Provision the schema explicitly.
 -- Implement SaveAgent + follower updates in one transaction. Serialize Workspace
 -- insert/selection with publication by locking the parent Agent row first.
 -- CAS each affected Workspace by revision; write its child records and cursor in
@@ -61,6 +62,10 @@ CREATE TABLE a8s_pi_workspaces (
     box_power text NOT NULL DEFAULT '' CHECK (box_power IN ('','suspended','unknown')),
     operation_id text,
     harness_after bigint NOT NULL DEFAULT 0 CHECK (harness_after >= 0),
+    durable boolean NOT NULL DEFAULT false,
+    last_event_id bigint NOT NULL DEFAULT 0 CHECK (last_event_id >= 0),
+    occupied_run_id text,
+    execution_epoch bigint NOT NULL DEFAULT 0 CHECK (execution_epoch >= 0),
     PRIMARY KEY (tenant_id, project_id, id),
     FOREIGN KEY (tenant_id, project_id, agent_id, desired_version_id) REFERENCES a8s_pi_agent_versions,
     FOREIGN KEY (tenant_id, project_id, agent_id, available_version_id) REFERENCES a8s_pi_agent_versions,
@@ -68,8 +73,8 @@ CREATE TABLE a8s_pi_workspaces (
 );
 CREATE INDEX a8s_pi_workspaces_agent ON a8s_pi_workspaces (tenant_id, project_id, agent_id, id);
 
--- Insert exactly two binding rows with Workspace creation. The endpoint index
--- spans both binding kinds. Persist canonical origins, never bearer tokens.
+-- Fixed-Harness Workspaces own two bindings; durable Workspaces own a Box.
+-- The endpoint index spans both kinds. Persist canonical origins, never tokens.
 CREATE TABLE a8s_pi_bindings (
     tenant_id text NOT NULL,
     project_id text NOT NULL,
@@ -109,6 +114,11 @@ CREATE TABLE a8s_pi_sessions (
     agent_version_id text NOT NULL,
     status text NOT NULL CHECK (status IN ('creating','ready','failed','outcome_unknown')),
     created_at timestamptz NOT NULL,
+    context_revision bigint NOT NULL DEFAULT 0 CHECK (context_revision >= 0),
+    context_jsonl bytea CHECK (octet_length(context_jsonl) BETWEEN 1 AND 33554432),
+    context_leaf_id text,
+    CHECK ((context_revision = 0) = (context_jsonl IS NULL)),
+    CHECK (context_jsonl IS NOT NULL OR context_leaf_id IS NULL),
     PRIMARY KEY (tenant_id, project_id, workspace_id, id),
     UNIQUE (tenant_id, project_id, id),
     FOREIGN KEY (tenant_id, project_id, workspace_id) REFERENCES a8s_pi_workspaces
@@ -132,6 +142,13 @@ CREATE TABLE a8s_pi_runs (
     started_at timestamptz,
     finished_at timestamptz,
     outcome_code text,
+    input_text text CHECK (octet_length(input_text) BETWEEN 1 AND 131072),
+    worker_id text,
+    execution_epoch bigint NOT NULL DEFAULT 0 CHECK (execution_epoch >= 0),
+    lease_until timestamptz,
+    deadline_at timestamptz,
+    committed_context_revision bigint CHECK (committed_context_revision > 0),
+    isolation_evidence text,
     PRIMARY KEY (tenant_id, project_id, workspace_id, id),
     UNIQUE (tenant_id, project_id, id),
     UNIQUE (tenant_id, project_id, workspace_id, session_id, request_key),
@@ -139,6 +156,10 @@ CREATE TABLE a8s_pi_runs (
 );
 CREATE UNIQUE INDEX a8s_pi_active_run ON a8s_pi_runs (tenant_id, project_id, workspace_id, session_id)
     WHERE unresolved OR status IN ('accepted','running');
+CREATE INDEX a8s_pi_queue ON a8s_pi_runs (tenant_id, project_id, workspace_id, created_at, id)
+    WHERE status = 'accepted' AND input_text IS NOT NULL AND worker_id IS NULL;
+ALTER TABLE a8s_pi_workspaces ADD CONSTRAINT a8s_pi_occupied_run
+    FOREIGN KEY (tenant_id, project_id, id, occupied_run_id) REFERENCES a8s_pi_runs;
 
 CREATE TABLE a8s_pi_workspace_requests (
     tenant_id text NOT NULL,
@@ -165,6 +186,7 @@ CREATE TABLE a8s_pi_events (
     type text NOT NULL,
     payload jsonb,
     created_at timestamptz NOT NULL,
+    private boolean NOT NULL DEFAULT false,
     PRIMARY KEY (tenant_id, project_id, workspace_id, id),
     FOREIGN KEY (tenant_id, project_id, workspace_id, session_id) REFERENCES a8s_pi_sessions,
     FOREIGN KEY (tenant_id, project_id, workspace_id, run_id) REFERENCES a8s_pi_runs

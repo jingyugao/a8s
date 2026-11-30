@@ -124,6 +124,16 @@ func outcomeDetail(code string) *pb.ErrorDetail {
 		message = "runtime rejected the input"
 	case "BINDING_LOST":
 		message = "original runtime binding lost"
+	case "RUN_TIMEOUT":
+		message = "execution deadline exceeded"
+	case "WORKER_STOPPED":
+		message = "execution stopped during worker shutdown"
+	case "PI_RUN_FAILED":
+		message = "Pi execution failed"
+	case "EVENT_PERSIST_FAILED":
+		message = "execution events could not be persisted"
+	case "LEASE_EXPIRED":
+		message = "execution lease expired"
 	default:
 		return nil
 	}

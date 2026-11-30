@@ -30,6 +30,9 @@ func (h *Handler) CreateSession(ctx context.Context, req *connect.Request[pb.Cre
 	}
 	workspaceID := target.id
 	if target.kind == "agent" {
+		if h.service == nil {
+			return nil, unsupported("durable Pi sessions require a Workspace ID")
+		}
 		a, err := h.service.GetAgent(ctx, key(scope, target.id))
 		if err != nil {
 			return nil, rpcError(err)
@@ -45,7 +48,7 @@ func (h *Handler) CreateSession(ctx context.Context, req *connect.Request[pb.Cre
 			return nil, err
 		}
 	}
-	s, err := h.service.CreateSession(ctx, platform.CreateSessionRequest{Workspace: key(scope, workspaceID), RequestKey: m.RequestKey})
+	s, err := h.threads.CreateSession(ctx, platform.CreateSessionRequest{Workspace: key(scope, workspaceID), RequestKey: m.RequestKey})
 	if err != nil {
 		return nil, mutationError(err)
 	}
@@ -63,7 +66,7 @@ func (h *Handler) GetSession(ctx context.Context, req *connect.Request[pb.GetSes
 	if err != nil {
 		return nil, rpcError(err)
 	}
-	st, err := h.o.Store.LoadWorkspace(ctx, w)
+	st, err := h.threads.LoadThreadState(ctx, w)
 	if err != nil {
 		return nil, rpcError(err)
 	}
@@ -89,7 +92,7 @@ func (h *Handler) ListSessions(ctx context.Context, req *connect.Request[pb.List
 	if err != nil {
 		return nil, rpcError(err)
 	}
-	st, err := h.o.Store.LoadWorkspace(ctx, w)
+	st, err := h.threads.LoadThreadState(ctx, w)
 	if err != nil {
 		return nil, rpcError(err)
 	}
@@ -141,7 +144,7 @@ func (h *Handler) SendMessage(ctx context.Context, req *connect.Request[pb.SendM
 	if err != nil {
 		return nil, err
 	}
-	r, err := h.service.SendMessage(ctx, platform.SendMessageRequest{Workspace: w, SessionID: m.SessionId, RequestKey: m.RequestKey, Text: m.Text})
+	r, err := h.threads.SendMessage(ctx, platform.SendMessageRequest{Workspace: w, SessionID: m.SessionId, RequestKey: m.RequestKey, Text: m.Text})
 	if err != nil {
 		return nil, mutationError(err)
 	}
@@ -154,7 +157,7 @@ func (h *Handler) GetRun(ctx context.Context, req *connect.Request[pb.GetRunRequ
 	if err != nil {
 		return nil, err
 	}
-	r, err := h.service.GetRun(ctx, w, m.RunId)
+	r, err := h.threads.GetRun(ctx, w, m.RunId)
 	if err != nil {
 		return nil, rpcError(err)
 	}
@@ -167,7 +170,7 @@ func (h *Handler) LookupRun(ctx context.Context, req *connect.Request[pb.LookupR
 	if err != nil {
 		return nil, err
 	}
-	r, err := h.service.LookupRun(ctx, w, m.SessionId, m.RequestKey)
+	r, err := h.threads.LookupRun(ctx, w, m.SessionId, m.RequestKey)
 	if err != nil {
 		return nil, rpcError(err)
 	}
@@ -180,7 +183,7 @@ func (h *Handler) CancelRun(ctx context.Context, req *connect.Request[pb.CancelR
 	if err != nil {
 		return nil, err
 	}
-	r, err := h.service.CancelRun(ctx, platform.CancelRunRequest{Workspace: w, RunID: m.RunId, RequestKey: m.RequestKey})
+	r, err := h.threads.CancelRun(ctx, platform.CancelRunRequest{Workspace: w, RunID: m.RunId, RequestKey: m.RequestKey})
 	if err != nil {
 		return nil, mutationError(err)
 	}

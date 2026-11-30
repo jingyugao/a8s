@@ -5,7 +5,7 @@ import {
   type LoadedMcpConfig, type McpExposure, type ResourceLoader, type SettingsManager,
 } from '@earendil-works/pi-coding-agent';
 import { StreamableHttpTransport } from '@earendil-works/pi-mcp';
-import { bad, httpURL, isNotFound, object, version as versionInput, type Version } from './protocol.ts';
+import { bad, Fault, httpURL, isNotFound, object, version as versionInput, type Version } from './protocol.ts';
 
 const exposures = new Set(['codemode', 'deferred', 'direct', 'hidden']);
 const MAX_CONTENT_BYTES = 64 * 1024 * 1024;
@@ -38,7 +38,7 @@ export async function validateVersion(contentRoot: string, version: Version): Pr
   }
 }
 
-export async function loadMcpConfig(version: Version, egress: ReadonlySet<string>): Promise<LoadedMcpConfig> {
+export async function loadMcpConfig(version: Version, egress: ReadonlySet<string>, allowConfigured = true): Promise<LoadedMcpConfig> {
   const config: LoadedMcpConfig = { servers: [], errors: [] };
   let path = join(version.sourcePath, 'generated', 'mcp.json');
   let data: string;
@@ -53,6 +53,7 @@ export async function loadMcpConfig(version: Version, egress: ReadonlySet<string
     path = join(version.sourcePath, 'mcp.json');
     try { data = await read(path); } catch (fallback) { if (isNotFound(fallback)) return config; throw fallback; }
   }
+  if (!allowConfigured) throw new Fault(400, 'MCP_UNSUPPORTED', 'Durable Pi execution does not support MCP packages');
   let parsed: unknown;
   try { parsed = JSON.parse(data); } catch { throw bad('Invalid MCP JSON'); }
   const root = object(parsed, 'MCP config');
@@ -114,6 +115,7 @@ type LoaderOptions = {
   agentDir: string;
   settings: SettingsManager;
   egress: ReadonlySet<string>;
+  recoveryNote?: string;
   onMcpUncertain?: (toolCallId: string) => void;
 };
 
@@ -132,7 +134,7 @@ export class VersionedResourceLoader implements ResourceLoader {
   async reload(): Promise<void> {
     const selected = this.selected;
     const { sourcePath } = selected;
-    const { agentDir, settings, egress, onMcpUncertain } = this.options;
+    const { agentDir, settings, egress, recoveryNote, onMcpUncertain } = this.options;
     const mcp = await loadMcpConfig(selected, egress);
     const logical = (path: string) => logicalVersionRoot(selected) + path.slice(sourcePath.length);
     const agents = join(sourcePath, 'AGENTS.md');
@@ -153,10 +155,15 @@ export class VersionedResourceLoader implements ResourceLoader {
       additionalPromptTemplatePaths: await directory('prompts'),
       extensionFactories: [
         (pi) => {
-          pi.on('before_agent_start', ({ systemPromptOptions: prompt }) => {
+          pi.on('before_agent_start', (event) => {
+            const prompt = event.systemPromptOptions;
             // Pi keeps native paths for discovery; send the Box paths so skill assets work in bash too.
             prompt.skills = prompt.skills.map((skill) => ({ ...skill, filePath: logical(skill.filePath), baseDir: logical(skill.baseDir) }));
             prompt.contextFiles = prompt.contextFiles.map((file) => ({ ...file, path: logical(file.path) }));
+            if (recoveryNote) {
+              // Pi applies this override to the outgoing request without persisting it in the Session.
+              return { systemPrompt: `${event.systemPrompt}\n\nWorkspace recovery information:\n${recoveryNote}` };
+            }
           });
           pi.on('tool_result', (event) => {
             // Pi reports both server and transport errors via isError. Until the transport exposes

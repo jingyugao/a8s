@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { Harness } from './harness.ts';
 import { createHarnessServer } from './http.ts';
-import { offlineModelRuntime, piSessionFactory, type ModelOptions } from './pi-session.ts';
+import { configuredModel, piSessionFactory } from './pi-session.ts';
 import { bearer, localPath, origin } from './protocol.ts';
 
 async function main() {
@@ -12,20 +12,8 @@ async function main() {
   const mcpOrigins = new Set((env.A8S_MCP_ORIGINS ?? '').split(',').map((v) => v.trim()).filter(Boolean).map((v) => origin(v, 'MCP origin')));
   const port = Number(env.A8S_HARNESS_PORT ?? 8080);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid port');
-  const modelsPath = env.A8S_MODELS_PATH ? resolve(localPath(env.A8S_MODELS_PATH, 'A8S_MODELS_PATH')) : null;
-  const modelRuntime = await offlineModelRuntime(modelsPath);
-  // Model selection is explicit and process-local, not inherited from a developer's Pi profile.
-  const provider = env.A8S_MODEL_PROVIDER;
-  const modelId = env.A8S_MODEL_ID;
   const apiKey = env.A8S_MODEL_API_KEY;
-  let modelOptions: ModelOptions = { modelRuntime };
-  if (provider || modelId || apiKey) {
-    if (!provider || !modelId || !apiKey) throw new Error('Incomplete model configuration');
-    const model = modelRuntime.getModel(provider, modelId);
-    if (!model) throw new Error('Unknown configured model');
-    await modelRuntime.setRuntimeApiKey(provider, apiKey);
-    modelOptions = { modelRuntime, model };
-  }
+  const modelOptions = await configuredModel(env);
   const harness = new Harness({
     contentRoot, sessionRoot, mcpOrigins, redact: apiKey ? [token, apiKey] : [token],
     sessionFactory: piSessionFactory(async () => modelOptions),

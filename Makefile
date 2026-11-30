@@ -30,6 +30,7 @@ binaries: agentctl
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o dist/a8s-box ./cmd/a8s-box
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o dist/a8s-platform ./cmd/a8s-platform
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o dist/a8s-platform-smoke ./cmd/a8s-platform-smoke
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o dist/a8s-pi-durable ./cmd/a8s-pi-durable
 
 image: binaries codex-runtime
 	docker build --platform linux/amd64 -f $(RUNTIME_CLASS_DIR)/Dockerfile -t $(IMAGE) .

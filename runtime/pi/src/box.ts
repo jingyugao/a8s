@@ -23,7 +23,15 @@ export interface ToolScope {
   version: Version;
   toolCallId: string;
   executionSubmitted?: (executionId: string) => void;
+  beforeDispatch?: (dispatch: ToolDispatch) => Promise<void>;
   unknown: (executionId?: string) => void;
+}
+
+export interface ToolDispatch {
+  id: string;
+  toolCallId: string;
+  kind: 'execute' | `file.${string}`;
+  timeoutSeconds: number;
 }
 
 export class BoxError extends Error {
@@ -168,6 +176,12 @@ export class HttpBoxClient {
   async file(operation: string, body: object, scope: ToolScope, signal?: AbortSignal, mutation = false) {
     signal?.throwIfAborted();
     const key = sha256(JSON.stringify([this.options.workspaceId, scope.runId, scope.toolCallId, operation, body]));
+    if (mutation && scope.beforeDispatch) {
+      await scope.beforeDispatch({
+        id: randomUUID(), toolCallId: scope.toolCallId, kind: `file.${operation}`, timeoutSeconds: RPC_TIMEOUT_MS / 1000,
+      });
+      signal?.throwIfAborted();
+    }
     try {
       // Once a mutation is dispatched, allow it to acknowledge even if Pi is cancelled.
       return await this.json(`/v1/files/${operation}`, body, scope, mutation ? undefined : signal, key);
@@ -200,6 +214,10 @@ export class HttpBoxClient {
     if (input.signal?.aborted) throw new Error('aborted');
     const executionId = randomUUID();
     const key = sha256(JSON.stringify([this.options.workspaceId, scope.runId, scope.toolCallId, executionId]));
+    if (scope.beforeDispatch) {
+      await scope.beforeDispatch({ id: executionId, toolCallId: scope.toolCallId, kind: 'execute', timeoutSeconds });
+      input.signal?.throwIfAborted();
+    }
     const deadline = AbortSignal.timeout((timeoutSeconds + 5) * 1000);
     const signal = input.signal ? AbortSignal.any([input.signal, deadline]) : deadline;
     let result: ReturnType<typeof terminal>;
