@@ -33,7 +33,8 @@ PORT=18080 pnpm --dir web/pi-chat start
 ```
 
 Open `http://127.0.0.1:18080`. Environment variables are `HOST`, `PORT`,
-`A8S_ENDPOINT`, `A8S_TOKEN`, `A8S_TENANT`, and `A8S_PROJECT`.
+`A8S_ENDPOINT`, `A8S_TOKEN`, `A8S_TENANT`, `A8S_PROJECT`, and optional
+`A8S_REQUEST_TIMEOUT_MS` (default `30000`; see [Cellbox scale-to-zero](../../docs/pi-cellbox-idle.md)).
 
 The checked k3s template is `deploy/k3s/pi-chat.yaml`; `pi-smoke-build.sh` and
 `pi-smoke-deploy.sh` also build and deploy the Chat image. `pi-chat-publish.mjs`

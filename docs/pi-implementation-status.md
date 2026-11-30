@@ -91,6 +91,11 @@ The scripts are `scripts/pi-smoke-build.sh`, `scripts/pi-smoke-deploy.sh`, and
 namespace, immutable images, and existing secret references. This is recorded
 manual validation, not a production installation or automated live CI suite.
 
+## Optional Box scale-to-zero
+
+A fixed-binding Platform can opt into [Cellbox checkpoint/restore](pi-cellbox-idle.md)
+for a pre-provisioned Box. The default k3s smoke Deployment remains unchanged.
+
 ## Remaining work
 
 - Production PostgreSQL Store driver and migration verification; the checked SQL
@@ -99,8 +104,8 @@ manual validation, not a production installation or automated live CI suite.
 - OCI fetching in Harness/Box; verified Agent Package v2 materialization is shared by
   Platform, Harness, and Box.
 - Box stdio MCP streaming bridge and credential broker.
-- Box activity evidence, controlled Harness/Box replacement, scale-to-zero and
-  wake-on-input.
+- Live Cellbox scale-to-zero validation, production provisioning and recovery
+  for uncertain lifecycle operations, and controlled Harness/Box replacement.
 - Public Session history/fork, Workspace deletion, and Interaction execution.
 - Retention/GC, production egress policy, quotas and deployment packaging.
 - CoCell adapter and legacy Codex migration.

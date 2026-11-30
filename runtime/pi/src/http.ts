@@ -110,6 +110,10 @@ async function route(harness: Harness, token: string, req: IncomingMessage, res:
     return send(res, 200, harness.events(id(url.searchParams.get('workspaceId'), 'workspaceId'),
       queryInt(url.searchParams.get('after'), 'after', 0, 0), queryInt(url.searchParams.get('limit'), 'limit', 100, 1, 500)));
   }
+  if (method === 'GET' && pathname === '/v1/workspaces/box-quiescence') {
+    if (url.searchParams.getAll('workspaceId').length !== 1) throw bad('Expected one workspaceId');
+    return send(res, 200, await harness.boxQuiescence(id(url.searchParams.get('workspaceId'), 'workspaceId')));
+  }
   if (method === 'POST' && pathname === '/v1/workspaces/drain') {
     const input = await body(req);
     return send(res, 200, await harness.drain(id(input.workspaceId, 'workspaceId')));

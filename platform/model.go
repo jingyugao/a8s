@@ -221,6 +221,16 @@ const (
 	WorkspaceBlocked  WorkspaceStatus = "blocked"
 )
 
+// BoxPower is internal. An empty value means ready for normal Box traffic.
+// Unknown requires explicit operator reconciliation; it never triggers replay.
+type BoxPower string
+
+const (
+	BoxAwake     BoxPower = ""
+	BoxSuspended BoxPower = "suspended"
+	BoxUnknown   BoxPower = "unknown"
+)
+
 type Workspace struct {
 	Key
 	AgentID                              string
@@ -236,6 +246,7 @@ type Workspace struct {
 	VersionUncertain bool
 	Revision         uint64
 	OperationID      string
+	BoxPower         BoxPower
 }
 
 func (w Workspace) Validate() error {
@@ -249,6 +260,11 @@ func (w Workspace) Validate() error {
 		return fmt.Errorf("%w: workspace requires pod and followLatest or fixed policy", ErrInvalid)
 	}
 	if w.DesiredState != Online && w.DesiredState != Offline {
+		return ErrInvalid
+	}
+	switch w.BoxPower {
+	case BoxAwake, BoxSuspended, BoxUnknown:
+	default:
 		return ErrInvalid
 	}
 	switch w.Status {
@@ -388,6 +404,8 @@ const (
 	OperationPrepare OperationKind = "prepare"
 	OperationSync    OperationKind = "sync"
 	OperationDrain   OperationKind = "drain"
+	OperationSuspend OperationKind = "suspend_box"
+	OperationResume  OperationKind = "resume_box"
 )
 
 type OperationStatus string

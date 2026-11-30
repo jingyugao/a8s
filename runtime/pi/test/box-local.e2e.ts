@@ -113,6 +113,7 @@ printf 'stream finished\\n'`, timeout: 20 }),
   const rpc = request(server.endpoint, token);
   const sync = (version: Version, status = 200) => rpc('/v1/versions/sync', status, { workspaceId: WS, version });
   const get = (id: string) => rpc<Run>(`/v1/runs/${id}`, 200);
+  const quiescent = async () => (await rpc<{ quiescent: boolean }>(`/v1/workspaces/box-quiescence?workspaceId=${WS}`, 200)).quiescent;
   const start = async (runId: string, text: string, version: Version) => {
     const run = await rpc<Run>('/v1/runs', 202, { workspaceId: WS, sessionId, runId, requestKey: runId, text });
     currentRun = runId;
@@ -155,6 +156,7 @@ printf 'stream finished\\n'`, timeout: 20 }),
     await rpc('/v1/sessions', 200, { workspaceId: WS, sessionId, agentVersion: old });
     await start('run-tools', 'Run the local tool script', old);
     const bashId = await runningBash('run-tools', 'stream ready: ñ');
+    assert.equal(await quiescent(), false);
 
     // Only the Harness side has v2 so far; the real Box must not acknowledge it.
     assert.deepEqual(await sync(next, 502), { error: { code: 'BOX_UNAVAILABLE', message: 'Box request failed (HTTP 422)' } });
@@ -212,7 +214,9 @@ printf 'stream finished\\n'`, timeout: 20 }),
     assert.equal(await readFile(join(box.workRoot, 'shell.txt'), 'utf8'), 'run-once\n');
     assert.deepEqual(await readdir(harnessWorkspace), ['starter.txt']);
     assert.equal(await readFile(join(harnessWorkspace, 'starter.txt'), 'utf8'), decoy);
+    await observe(async () => await quiescent() ? true : undefined, 'Harness quiescence after cancellation');
     assert.deepEqual(await rpc('/v1/workspaces/drain', 200, { workspaceId: WS }), { workspaceId: WS, status: 'drained' });
+    assert.equal(await quiescent(), false);
   } catch (error) {
     t.diagnostic(`local Box: ${box.diagnostic()}`);
     if (currentRun) {
