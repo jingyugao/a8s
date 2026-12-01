@@ -99,7 +99,7 @@ for a pre-provisioned Box. The default k3s smoke Deployment remains unchanged.
 ## Optional PostgreSQL Thread mode
 
 The [durable Pi gateway and Worker](../cmd/a8s-pi-durable/README.md) share a
-PostgreSQL queue, a committed Pi snapshot per Session, and an event stream for
+PostgreSQL queue, committed native Pi entries, and an event stream for
 a pre-provisioned Workspace. A different Worker can run the next turn using the
 same Box. Lease expiry holds the Workspace until an operator confirms isolation.
 This mode uses a pinned AgentVersion and a running Box. See the

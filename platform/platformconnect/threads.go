@@ -25,9 +25,12 @@ type DurableThreads interface {
 }
 
 type ThreadOptions struct {
-	Backend           DurableThreads
-	Workspace         platform.Key
-	Authorize         Authorizer
+	Backend   DurableThreads
+	Workspace platform.Key
+	Authorize Authorizer
+	// ActorID returns the identity set by trusted authentication middleware.
+	// Empty means that the gateway authenticated access without an actor ID.
+	ActorID           func(context.Context) string
 	CursorKey         []byte
 	CallTimeout       time.Duration
 	EventPollInterval time.Duration
@@ -43,7 +46,7 @@ func NewThreads(o ThreadOptions) (*Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	h.threads, h.workspace = o.Backend, o.Workspace
+	h.threads, h.workspace, h.actorID = o.Backend, o.Workspace, o.ActorID
 	return h, nil
 }
 

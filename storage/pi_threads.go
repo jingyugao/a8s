@@ -35,11 +35,12 @@ func NewPIThreads(pool *pgxpool.Pool) (*PIThreads, error) {
 
 func (s *PIThreads) CheckSchema(ctx context.Context) error {
 	rows, err := s.pool.Query(ctx, `SELECT w.durable, w.last_event_id, w.occupied_run_id, w.execution_epoch,
-  r.input_text, r.worker_id, r.execution_epoch, r.lease_until, r.deadline_at,
-  r.committed_context_revision, r.isolation_evidence, s.context_revision, s.context_jsonl,
-  s.context_leaf_id, e.private
+  r.input_text, r.actor_id, r.worker_id, r.execution_epoch, r.lease_until, r.deadline_at,
+  r.committed_context_revision, r.isolation_evidence, s.context_generation, s.context_revision,
+  s.context_leaf_id, s.last_stream_seq, e.private, e.stream_seq, e.message_id, e.call_id,
+  e.context_generation, e.context_revision, e.context_entry_order, e.native_entry, c.stream_seq, c.delta
 FROM a8s_pi_workspaces w CROSS JOIN a8s_pi_runs r CROSS JOIN a8s_pi_sessions s
-CROSS JOIN a8s_pi_events e LIMIT 0`)
+CROSS JOIN a8s_pi_events e CROSS JOIN a8s_pi_event_chunks c LIMIT 0`)
 	if err != nil {
 		return threadDBError(err)
 	}
@@ -284,7 +285,7 @@ VALUES ($1,$2,$3,'create_session',$4,$5,$6)`, append(args, req.RequestKey, hash,
 
 type durableRun struct {
 	platform.Run
-	text, worker             string
+	text, actorID, worker    string
 	epoch                    int64
 	leaseUntil, deadline     *time.Time
 	committedContextRevision *int64
@@ -292,7 +293,7 @@ type durableRun struct {
 
 const runSelect = `SELECT id,session_id,request_key,agent_version_id,status,unresolved,cancel_pending,
 locally_finished,created_at,updated_at,started_at,finished_at,COALESCE(outcome_code,''),
-input_text,COALESCE(worker_id,''),execution_epoch,lease_until,deadline_at,committed_context_revision
+input_text,COALESCE(actor_id,''),COALESCE(worker_id,''),execution_epoch,lease_until,deadline_at,committed_context_revision
 FROM a8s_pi_runs WHERE (tenant_id,project_id,workspace_id)=($1,$2,$3) AND input_text IS NOT NULL`
 
 func scanDurableRun(row rowScanner, key platform.Key) (durableRun, error) {
@@ -300,7 +301,7 @@ func scanDurableRun(row rowScanner, key platform.Key) (durableRun, error) {
 	var started, finished *time.Time
 	err := row.Scan(&r.ID, &r.SessionID, &r.RequestKey, &r.AgentVersionID, &r.Status, &r.Unresolved, &r.CancelPending,
 		&r.LocallyFinished, &r.CreatedAt, &r.UpdatedAt, &started, &finished, &r.Outcome.Code,
-		&r.text, &r.worker, &r.epoch, &r.leaseUntil, &r.deadline, &r.committedContextRevision)
+		&r.text, &r.actorID, &r.worker, &r.epoch, &r.leaseUntil, &r.deadline, &r.committedContextRevision)
 	if started != nil {
 		r.StartedAt = *started
 	}
@@ -312,7 +313,8 @@ func scanDurableRun(row rowScanner, key platform.Key) (durableRun, error) {
 
 func (s *PIThreads) SendMessage(ctx context.Context, req platform.SendMessageRequest) (run platform.Run, err error) {
 	if req.Workspace.Validate() != nil || platform.ValidateID(req.SessionID) != nil ||
-		platform.ValidateRequestKey(req.RequestKey) != nil || !validPrompt(req.Text) {
+		platform.ValidateRequestKey(req.RequestKey) != nil || !validPrompt(req.Text) ||
+		(req.ActorID != "" && platform.ValidateID(req.ActorID) != nil) {
 		return run, platform.ErrInvalid
 	}
 	err = s.transaction(ctx, func(tx pgx.Tx) error {
@@ -324,7 +326,7 @@ func (s *PIThreads) SendMessage(ctx context.Context, req platform.SendMessageReq
 		previous, err := scanDurableRun(tx.QueryRow(ctx, runSelect+" AND session_id=$4 AND request_key=$5",
 			append(args, req.SessionID, req.RequestKey)...), w.Key)
 		if err == nil {
-			if previous.text != req.Text {
+			if previous.text != req.Text || previous.actorID != req.ActorID {
 				return platform.ErrConflict
 			}
 			run = previous.Run
@@ -347,9 +349,9 @@ func (s *PIThreads) SendMessage(ctx context.Context, req platform.SendMessageReq
 		run = platform.Run{ID: threadID("run-"), Workspace: w.Key, Box: w.Box, SessionID: req.SessionID,
 			RequestKey: req.RequestKey, AgentVersionID: w.AvailableVersionID, Status: platform.RunAccepted}
 		err = tx.QueryRow(ctx, `INSERT INTO a8s_pi_runs
-(tenant_id,project_id,workspace_id,id,session_id,request_key,agent_version_id,status,unresolved,cancel_pending,locally_finished,created_at,updated_at,input_text)
-VALUES ($1,$2,$3,$4,$5,$6,$7,'accepted',false,false,false,statement_timestamp(),statement_timestamp(),$8) RETURNING created_at`,
-			append(args, run.ID, run.SessionID, run.RequestKey, run.AgentVersionID, req.Text)...).Scan(&run.CreatedAt)
+(tenant_id,project_id,workspace_id,id,session_id,request_key,agent_version_id,status,unresolved,cancel_pending,locally_finished,created_at,updated_at,input_text,actor_id)
+VALUES ($1,$2,$3,$4,$5,$6,$7,'accepted',false,false,false,statement_timestamp(),statement_timestamp(),$8,NULLIF($9,'')) RETURNING created_at`,
+			append(args, run.ID, run.SessionID, run.RequestKey, run.AgentVersionID, req.Text, req.ActorID)...).Scan(&run.CreatedAt)
 		if err != nil {
 			return err
 		}

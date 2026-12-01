@@ -24,12 +24,13 @@ type Snapshot struct {
 }
 
 type Claim struct {
-	Run                    platform.Run
-	WorkerID               string
-	Epoch, ContextRevision int64
-	Snapshot               Snapshot
-	Text, RecoveryNote     string
-	Version                platform.AgentVersion
+	Run                                platform.Run
+	WorkerID                           string
+	Epoch, ContextGeneration           int64
+	ContextRevision, ContextEntryCount int64
+	Snapshot                           Snapshot
+	Text, RecoveryNote                 string
+	Version                            platform.AgentVersion
 }
 
 type Dispatch struct {
@@ -72,4 +73,5 @@ type Store interface {
 	Finish(context.Context, Claim, Result) error
 	Completed(context.Context, Claim, Result) (bool, error)
 	Expire(context.Context, platform.Key) error
+	PruneChunks(context.Context, platform.Key) error
 }

@@ -37,9 +37,9 @@ AND status='accepted' AND worker_id IS NULL ORDER BY created_at,id LIMIT 1`, arg
 		claim = thread.Claim{Run: r.Run, WorkerID: workerID, Epoch: w.epoch + 1}
 		claim.Run.Box = w.Box
 		claim.Text = r.text
-		if err := tx.QueryRow(ctx, `SELECT context_revision FROM a8s_pi_sessions
+		if err := tx.QueryRow(ctx, `SELECT context_generation, context_revision FROM a8s_pi_sessions
 WHERE (tenant_id,project_id,workspace_id,id)=($1,$2,$3,$4)`, append(args, r.SessionID)...).
-			Scan(&claim.ContextRevision); err != nil {
+			Scan(&claim.ContextGeneration, &claim.ContextRevision); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `UPDATE a8s_pi_runs
@@ -62,25 +62,29 @@ WHERE (tenant_id,project_id,id)=($1,$2,$3)`, append(args, r.ID, claim.Epoch)...)
 }
 
 // Prepare performs the potentially large read after claiming and outside the
-// Workspace lock. The Worker starts heartbeats before it reads the snapshot.
+// Workspace lock. The Worker starts heartbeats before it reads the context.
 func (s *PIThreads) Prepare(ctx context.Context, claim thread.Claim) (thread.Claim, error) {
 	k := claim.Run.Workspace
 	queryCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var agentID string
-	err := s.pool.QueryRow(queryCtx, `SELECT w.agent_id,s.context_jsonl,s.context_leaf_id
+	err := s.pool.QueryRow(queryCtx, `SELECT w.agent_id,s.context_leaf_id
 FROM a8s_pi_workspaces w
 JOIN a8s_pi_runs r ON (r.tenant_id,r.project_id,r.workspace_id,r.id)=(w.tenant_id,w.project_id,w.id,w.occupied_run_id)
 JOIN a8s_pi_sessions s ON (s.tenant_id,s.project_id,s.workspace_id,s.id)=(r.tenant_id,r.project_id,r.workspace_id,r.session_id)
 WHERE (w.tenant_id,w.project_id,w.id)=($1,$2,$3) AND w.durable AND r.id=$4 AND r.worker_id=$5
 AND r.execution_epoch=$6 AND w.execution_epoch=$6 AND r.status='running'
 AND r.lease_until>clock_timestamp() AND r.deadline_at>clock_timestamp() AND NOT r.cancel_pending
-AND s.context_revision=$7`, append(workspaceArgs(k), claim.Run.ID, claim.WorkerID, claim.Epoch, claim.ContextRevision)...).
-		Scan(&agentID, &claim.Snapshot.JSONL, &claim.Snapshot.LeafID)
+AND s.context_revision=$7 AND s.context_generation=$8`,
+		append(workspaceArgs(k), claim.Run.ID, claim.WorkerID, claim.Epoch, claim.ContextRevision, claim.ContextGeneration)...).
+		Scan(&agentID, &claim.Snapshot.LeafID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return claim, thread.ErrLeaseLost
 	}
 	if err != nil {
+		return claim, err
+	}
+	if err := s.readNativeContext(queryCtx, &claim); err != nil {
 		return claim, err
 	}
 	claim.Version, err = readPinnedVersion(queryCtx, s.pool, platform.Key{Scope: k.Scope, ID: agentID}, claim.Run.AgentVersionID)
@@ -261,7 +265,7 @@ WHERE (tenant_id,project_id,workspace_id,id)=($1,$2,$3,$4) RETURNING updated_at`
 	return result, err
 }
 
-// Finish saves the Pi snapshot only for a completed Run. A cancelled/failed
+// Finish advances Pi context only for a completed Run. A cancelled/failed
 // clean execution can release the Workspace without advancing the Thread.
 func (s *PIThreads) Finish(ctx context.Context, claim thread.Claim, result thread.Result) error {
 	if !result.Status.Terminal() || !result.Quiescent && result.Status != platform.RunOutcomeUnknown ||
@@ -284,19 +288,8 @@ func (s *PIThreads) Finish(ctx context.Context, claim thread.Claim, result threa
 		}
 		var revision *int64
 		if status == platform.RunCompleted {
-			if len(result.Snapshot.JSONL) == 0 || len(result.Snapshot.JSONL) > thread.MaxSnapshotBytes ||
-				(result.Snapshot.LeafID != nil && platform.ValidateID(*result.Snapshot.LeafID) != nil) {
-				return platform.ErrInvalid
-			}
-			tag, err := tx.Exec(ctx, `UPDATE a8s_pi_sessions
-SET context_revision=context_revision+1,context_jsonl=$6,context_leaf_id=$7,agent_version_id=$8
-WHERE (tenant_id,project_id,workspace_id,id)=($1,$2,$3,$4) AND context_revision=$5`,
-				append(workspaceArgs(w.Key), r.SessionID, claim.ContextRevision, result.Snapshot.JSONL, result.Snapshot.LeafID, r.AgentVersionID)...)
-			if err != nil {
+			if err := appendNativeContext(ctx, tx, r.Run, claim, result.Snapshot, clock); err != nil {
 				return err
-			}
-			if tag.RowsAffected() != 1 {
-				return platform.ErrConflict
 			}
 			next := claim.ContextRevision + 1
 			revision = &next

@@ -16,6 +16,8 @@ const maxHarnessRequestBody = 256 << 10
 type SendMessageRequest struct {
 	Workspace                   Key
 	SessionID, RequestKey, Text string
+	// ActorID comes from trusted host authentication, when available.
+	ActorID string `json:"ActorID,omitempty"`
 }
 
 func (s *Service) GetRun(ctx context.Context, key Key, runID string) (Run, error) {

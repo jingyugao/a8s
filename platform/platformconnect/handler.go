@@ -89,6 +89,7 @@ type Handler struct {
 	service   *platform.Service
 	threads   DurableThreads
 	workspace platform.Key
+	actorID   func(context.Context) string
 	cursors   cursorCodec
 }
 

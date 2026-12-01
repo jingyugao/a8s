@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -14,8 +15,8 @@ import (
 	"github.com/jingyugao/a8s/platform/thread"
 )
 
-// The integration runner applies platform.sql to a new local cluster. The
-// routine suite has no database dependency and never applies migrations.
+// Run explicitly against a dedicated verification database. The routine suite
+// has no database dependency and never applies migrations.
 func TestPiThreadsPostgres(t *testing.T) {
 	dsn := os.Getenv("A8S_PI_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -66,7 +67,8 @@ func TestPiThreadsPostgres(t *testing.T) {
 	must(t, err)
 	send := func(store *PIThreads, session platform.Session, requestKey, text string) platform.Run {
 		t.Helper()
-		run, err := store.SendMessage(ctx, platform.SendMessageRequest{Workspace: key, SessionID: session.ID, RequestKey: requestKey, Text: text})
+		run, err := store.SendMessage(ctx, platform.SendMessageRequest{Workspace: key, SessionID: session.ID,
+			RequestKey: requestKey, Text: text, ActorID: "test-actor"})
 		must(t, err)
 		if run.Status != platform.RunAccepted || run.Box != boxBinding {
 			t.Fatalf("enqueue returned %+v", run)
@@ -77,7 +79,15 @@ func TestPiThreadsPostgres(t *testing.T) {
 	if replay := send(b, sessionA, "first", "remember the initial context"); replay.ID != first.ID {
 		t.Fatal("SendMessage replay allocated a second Run")
 	}
+	stored, err := scanDurableRun(a.pool.QueryRow(ctx, runSelect+" AND id=$4", append(workspaceArgs(key), first.ID)...), key)
+	must(t, err)
+	if stored.actorID != "test-actor" {
+		t.Fatal("the trusted actor was not stored with the request")
+	}
 	_, err = a.SendMessage(ctx, platform.SendMessageRequest{Workspace: key, SessionID: sessionA.ID, RequestKey: "first", Text: "different"})
+	wantThreadError(t, err, platform.ErrConflict)
+	_, err = a.SendMessage(ctx, platform.SendMessageRequest{Workspace: key, SessionID: sessionA.ID, RequestKey: "first",
+		Text: "remember the initial context", ActorID: "other-actor"})
 	wantThreadError(t, err, platform.ErrConflict)
 	_, err = b.SendMessage(ctx, platform.SendMessageRequest{Workspace: key, SessionID: sessionA.ID, RequestKey: "second", Text: "another active run"})
 	wantThreadError(t, err, platform.ErrConflict)
@@ -138,6 +148,15 @@ func TestPiThreadsPostgres(t *testing.T) {
 	if requested {
 		t.Fatal("unexpected cancellation")
 	}
+	must(t, winner.store.Append(ctx, claim, []thread.Event{{Kind: "message.delta", Payload: json.RawMessage(`{"messageId":"answer","text":"hel"}`)}}))
+	// The active turn still owns its chunks, including on a cleanup tick.
+	must(t, nextStore.PruneChunks(ctx, key))
+	live, _, err := nextStore.QueryEventPage(ctx, platform.EventQuery{Workspace: key, RunID: first.ID})
+	must(t, err)
+	if len(live) != 4 || live[3].Type != "message.delta" {
+		t.Fatal("the live page did not merge the active chunk")
+	}
+	chunkID := live[3].ID
 	must(t, winner.store.Append(ctx, claim, []thread.Event{{Kind: "message.completed", Payload: json.RawMessage(`{"messageId":"answer","text":"hello"}`)}}))
 	leaf := "leaf-1"
 	result := thread.Result{Status: platform.RunCompleted, Quiescent: true,
@@ -155,8 +174,9 @@ func TestPiThreadsPostgres(t *testing.T) {
 		t.Fatalf("unexpected visible event projection: %+v", events)
 	}
 	for _, event := range events {
-		if event.Type == "box.dispatch" || strings.Contains(string(event.Payload), dispatch.ID) {
-			t.Fatal("private dispatch leaked into the public event page")
+		if event.Type == "box.dispatch" || event.Type == "pi.context_entry" ||
+			strings.Contains(string(event.Payload), dispatch.ID) {
+			t.Fatal("a private event leaked into the public event page")
 		}
 	}
 	resumed, _, err := nextStore.QueryEventPage(ctx, platform.EventQuery{Workspace: key, RunID: first.ID, After: events[2].ID, Limit: 20})
@@ -166,17 +186,32 @@ func TestPiThreadsPostgres(t *testing.T) {
 	}
 	_, _, err = nextStore.QueryEventPage(ctx, platform.EventQuery{Workspace: key, RunID: queued.ID, After: events[2].ID})
 	wantThreadError(t, err, platform.ErrInvalid)
+	_, _, err = nextStore.QueryEventPage(ctx, platform.EventQuery{Workspace: key, RunID: queued.ID, After: chunkID})
+	wantThreadError(t, err, platform.ErrInvalid)
+	resumed, _, err = nextStore.QueryEventPage(ctx, platform.EventQuery{Workspace: key, RunID: first.ID, After: chunkID})
+	must(t, err)
+	if len(resumed) != 2 || resumed[0].Type != "message.completed" {
+		t.Fatal("resuming from a chunk did not yield the final message")
+	}
+	expireChunkFixture(t, nextStore, key, first.ID)
+	resumed, _, err = nextStore.QueryEventPage(ctx, platform.EventQuery{Workspace: key, RunID: first.ID, After: chunkID})
+	must(t, err)
+	if len(resumed) != 2 || resumed[0].Type != "message.completed" {
+		t.Fatal("a pruned chunk cursor failed to resume at the final message")
+	}
 
 	second := send(nextStore, sessionA, "second", "write a file")
 	next, err := nextStore.Claim(ctx, key, nextWorker, 2*time.Second, runTimeout)
 	must(t, err)
 	next, err = nextStore.Prepare(ctx, next)
 	must(t, err)
-	if next.Run.ID != second.ID || next.WorkerID == claim.WorkerID || next.ContextRevision != 1 ||
+	if next.Run.ID != second.ID || next.WorkerID == claim.WorkerID || next.ContextRevision != 1 || next.ContextGeneration != 1 ||
 		next.Snapshot.LeafID == nil || *next.Snapshot.LeafID != leaf || string(next.Snapshot.JSONL) != string(result.Snapshot.JSONL) {
 		t.Fatal("cold Worker did not load the first Worker’s committed context")
 	}
 	must(t, nextStore.BeforeDispatch(ctx, next, dispatch))
+	must(t, nextStore.Append(ctx, next, []thread.Event{{Kind: "message.delta",
+		Payload: json.RawMessage(`{"messageId":"partial","text":"partial output before Worker loss"}`)}}))
 	_, err = a.CancelRun(ctx, platform.CancelRunRequest{Workspace: key, RunID: second.ID, RequestKey: "running-cancel"})
 	must(t, err)
 	wantThreadError(t, nextStore.BeforeDispatch(ctx, next, dispatch), platform.ErrNotReady)
@@ -213,6 +248,15 @@ func TestPiThreadsPostgres(t *testing.T) {
 	if after.Status != platform.RunOutcomeUnknown || after.Unresolved {
 		t.Fatal("isolation incorrectly changed the original outcome")
 	}
+	recent, _, err := b.QueryEventPage(ctx, platform.EventQuery{Workspace: key, RunID: second.ID})
+	must(t, err)
+	foundPartial := false
+	for _, event := range recent {
+		foundPartial = foundPartial || event.Type == "message.delta"
+	}
+	if !foundPartial {
+		t.Fatal("recent lost Worker output could not be replayed")
+	}
 	send(a, sessionA, "failed-preflight", "temporary preparation error")
 	preflight, err := a.Claim(ctx, key, "worker-c", lease, runTimeout)
 	must(t, err)
@@ -225,6 +269,48 @@ func TestPiThreadsPostgres(t *testing.T) {
 	if continued.Run.ID != third.ID || continued.ContextRevision != 1 || !strings.Contains(continued.RecoveryNote, "unknown") ||
 		!strings.Contains(continued.RecoveryNote, "write a file") {
 		t.Fatal("continuation missed the committed context or the old unknown")
+	}
+	appended := append(bytes.Clone(result.Snapshot.JSONL), []byte("{\"type\":\"compaction\",\"summary\":\"retained\"}\n")...)
+	must(t, a.Finish(ctx, continued, thread.Result{Status: platform.RunCompleted, Quiescent: true,
+		Snapshot: thread.Snapshot{JSONL: appended, LeafID: &leaf}}))
+	send(b, sessionA, "rewrite", "rewrite the native prefix")
+	rewritten, err := b.Claim(ctx, key, "worker-b", lease, runTimeout)
+	must(t, err)
+	rewritten, err = b.Prepare(ctx, rewritten)
+	must(t, err)
+	if !bytes.Equal(rewritten.Snapshot.JSONL, appended) || rewritten.ContextEntryCount != 2 ||
+		rewritten.ContextGeneration != 1 || rewritten.ContextRevision != 2 {
+		t.Fatal("an append did not retain and extend the original generation")
+	}
+	replacement := []byte("{\"type\":\"session\",\"version\":2}\n{\"type\":\"message\"}\n")
+	must(t, b.Finish(ctx, rewritten, thread.Result{Status: platform.RunCompleted, Quiescent: true,
+		Snapshot: thread.Snapshot{JSONL: replacement, LeafID: &leaf}}))
+	send(a, sessionA, "restore", "restore the new generation")
+	restore, err := a.Claim(ctx, key, "worker-a", lease, runTimeout)
+	must(t, err)
+	restore, err = a.Prepare(ctx, restore)
+	must(t, err)
+	if restore.ContextGeneration != 2 || restore.ContextRevision != 3 || !bytes.Equal(restore.Snapshot.JSONL, replacement) {
+		t.Fatal("the new generation included previous native entries")
+	}
+	must(t, a.Finish(ctx, restore, thread.Result{Status: platform.RunCancelled, Quiescent: true}))
+}
+
+func expireChunkFixture(t *testing.T, store *PIThreads, key platform.Key, runID string) {
+	t.Helper()
+	ctx := t.Context()
+	args := append(workspaceArgs(key), runID)
+	_, err := store.pool.Exec(ctx, `UPDATE a8s_pi_runs SET finished_at=clock_timestamp()-interval '11 minutes'
+WHERE (tenant_id,project_id,workspace_id,id)=($1,$2,$3,$4)`, args...)
+	must(t, err)
+	must(t, store.PruneChunks(ctx, key))
+	var chunks, longTermDeltas int
+	must(t, store.pool.QueryRow(ctx, `SELECT
+  (SELECT count(*) FROM a8s_pi_event_chunks WHERE (tenant_id,project_id,workspace_id,run_id)=($1,$2,$3,$4)),
+  (SELECT count(*) FROM a8s_pi_events WHERE (tenant_id,project_id,workspace_id,run_id)=($1,$2,$3,$4)
+   AND type='message.delta')`, args...).Scan(&chunks, &longTermDeltas))
+	if chunks != 0 || longTermDeltas != 0 {
+		t.Fatal("expired chunks or permanent copies of their text remained")
 	}
 }
 

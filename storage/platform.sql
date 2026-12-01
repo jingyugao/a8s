@@ -114,11 +114,14 @@ CREATE TABLE a8s_pi_sessions (
     agent_version_id text NOT NULL,
     status text NOT NULL CHECK (status IN ('creating','ready','failed','outcome_unknown')),
     created_at timestamptz NOT NULL,
+    context_generation bigint NOT NULL DEFAULT 0 CHECK (context_generation >= 0),
     context_revision bigint NOT NULL DEFAULT 0 CHECK (context_revision >= 0),
-    context_jsonl bytea CHECK (octet_length(context_jsonl) BETWEEN 1 AND 33554432),
     context_leaf_id text,
-    CHECK ((context_revision = 0) = (context_jsonl IS NULL)),
-    CHECK (context_jsonl IS NOT NULL OR context_leaf_id IS NULL),
+    last_stream_seq bigint NOT NULL DEFAULT 0 CHECK (last_stream_seq >= 0),
+    CONSTRAINT a8s_pi_session_context CHECK (
+        (context_revision = 0 AND context_generation = 0 AND context_leaf_id IS NULL)
+        OR (context_revision > 0 AND context_generation > 0)
+    ),
     PRIMARY KEY (tenant_id, project_id, workspace_id, id),
     UNIQUE (tenant_id, project_id, id),
     FOREIGN KEY (tenant_id, project_id, workspace_id) REFERENCES a8s_pi_workspaces
@@ -131,6 +134,7 @@ CREATE TABLE a8s_pi_runs (
     workspace_id text NOT NULL,
     id text NOT NULL,
     session_id text NOT NULL,
+    actor_id text,
     request_key text NOT NULL,
     agent_version_id text NOT NULL,
     status text NOT NULL CHECK (status IN ('accepted','running','completed','failed','cancelled','interrupted','outcome_unknown')),
@@ -181,15 +185,59 @@ CREATE TABLE a8s_pi_events (
     workspace_id text NOT NULL,
     id bigint NOT NULL CHECK (id > 0),
     session_id text,
+    stream_seq bigint,
     run_id text,
     agent_version_id text NOT NULL,
     type text NOT NULL,
+    message_id text,
+    call_id text,
     payload jsonb,
     created_at timestamptz NOT NULL,
     private boolean NOT NULL DEFAULT false,
+    context_generation bigint,
+    context_revision bigint,
+    context_entry_order bigint,
+    native_entry bytea,
+    CONSTRAINT a8s_pi_event_session_stream CHECK (stream_seq IS NULL OR (stream_seq > 0 AND session_id IS NOT NULL)),
+    CONSTRAINT a8s_pi_native_entry CHECK (
+        (type = 'pi.context_entry' AND private AND payload IS NULL AND run_id IS NOT NULL AND stream_seq IS NOT NULL
+            AND context_generation IS NOT NULL AND context_generation > 0
+            AND context_revision IS NOT NULL AND context_revision > 0
+            AND context_entry_order IS NOT NULL AND context_entry_order > 0
+            AND native_entry IS NOT NULL AND octet_length(native_entry) BETWEEN 1 AND 262144)
+        OR (type <> 'pi.context_entry' AND context_generation IS NULL AND context_revision IS NULL
+            AND context_entry_order IS NULL AND native_entry IS NULL)
+    ),
     PRIMARY KEY (tenant_id, project_id, workspace_id, id),
     FOREIGN KEY (tenant_id, project_id, workspace_id, session_id) REFERENCES a8s_pi_sessions,
     FOREIGN KEY (tenant_id, project_id, workspace_id, run_id) REFERENCES a8s_pi_runs
 );
 CREATE INDEX a8s_pi_events_run ON a8s_pi_events (tenant_id, project_id, workspace_id, run_id, id);
 CREATE INDEX a8s_pi_events_session ON a8s_pi_events (tenant_id, project_id, workspace_id, session_id, id);
+CREATE UNIQUE INDEX a8s_pi_event_stream ON a8s_pi_events (tenant_id, project_id, workspace_id, session_id, stream_seq);
+CREATE UNIQUE INDEX a8s_pi_native_entry_order
+    ON a8s_pi_events (tenant_id, project_id, workspace_id, session_id, context_generation, context_entry_order)
+    WHERE type = 'pi.context_entry';
+CREATE INDEX a8s_pi_message_final ON a8s_pi_events (tenant_id, project_id, workspace_id, run_id, message_id)
+    WHERE type = 'message.completed' AND NOT private;
+
+-- Both streams reserve id and stream_seq while holding the same Workspace row.
+-- A chunk can expire without retaining a second copy of the delta.
+CREATE TABLE a8s_pi_event_chunks (
+    tenant_id text NOT NULL,
+    project_id text NOT NULL,
+    workspace_id text NOT NULL,
+    id bigint NOT NULL CHECK (id > 0),
+    session_id text NOT NULL,
+    stream_seq bigint NOT NULL CHECK (stream_seq > 0),
+    run_id text NOT NULL,
+    message_id text NOT NULL CHECK (message_id <> ''),
+    delta text NOT NULL,
+    created_at timestamptz NOT NULL,
+    PRIMARY KEY (tenant_id, project_id, workspace_id, id),
+    UNIQUE (tenant_id, project_id, workspace_id, session_id, stream_seq),
+    FOREIGN KEY (tenant_id, project_id, workspace_id, session_id) REFERENCES a8s_pi_sessions,
+    FOREIGN KEY (tenant_id, project_id, workspace_id, run_id) REFERENCES a8s_pi_runs
+);
+CREATE INDEX a8s_pi_chunks_run ON a8s_pi_event_chunks (tenant_id, project_id, workspace_id, run_id, id);
+CREATE INDEX a8s_pi_chunks_session ON a8s_pi_event_chunks (tenant_id, project_id, workspace_id, session_id, id);

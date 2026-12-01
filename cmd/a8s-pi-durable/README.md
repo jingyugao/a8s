@@ -33,6 +33,12 @@ gateway bearer as `A8S_TOKEN`, and the same tenant and project.
    target using the last processed cursor. Keep the cursor key consistent
    across gateway restarts and replicas.
 
+Installations using the earlier `sessions.context_jsonl` schema use
+[`pi_threads_v2.sql`](../../storage/pi_threads_v2.sql). Stop the durable
+gateway and workers, then apply the migration with `psql -X -v ON_ERROR_STOP=1 -f`.
+The script checks active leases, preserves event IDs, and verifies the bytes
+of every migrated Session before dropping the old snapshot column.
+
 | Roles | Environment | Purpose |
 | --- | --- | --- |
 | All | `A8S_PI_DATABASE_URL`, `A8S_TENANT`, `A8S_PROJECT`, `A8S_PI_WORKSPACE_ID` | Database and exact Workspace scope |

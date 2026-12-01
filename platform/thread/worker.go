@@ -59,6 +59,25 @@ func NewWorker(store Store, runner Runner, cfg Config) (*Worker, error) {
 // Serve polls its provisioned Workspace. A polling failure only delays work;
 // an ambiguous claim can expire in storage but never causes a local dispatch.
 func (w *Worker) Serve(ctx context.Context) error {
+	var prune sync.WaitGroup
+	prune.Go(func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for ctx.Err() == nil {
+			callCtx, cancel := context.WithTimeout(ctx, writeTimeout)
+			err := w.store.PruneChunks(callCtx, w.cfg.Workspace)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				slog.Warn("Pi Worker chunk cleanup failed", "worker_id", w.cfg.ID)
+			}
+			select {
+			case <-ticker.C:
+			case <-ctx.Done():
+				return
+			}
+		}
+	})
+	defer prune.Wait()
 	for ctx.Err() == nil {
 		callCtx, cancel := context.WithTimeout(ctx, writeTimeout)
 		err := w.store.Expire(callCtx, w.cfg.Workspace)
@@ -134,8 +153,10 @@ func (w *Worker) execute(ctx context.Context, claim Claim) error {
 	})
 
 	prepared, prepareErr := w.store.Prepare(run, claim)
+	finishClaim := claim
 	result := Result{Status: platform.RunFailed, Code: "PI_RUN_FAILED", Quiescent: true}
 	if prepareErr == nil {
+		finishClaim = prepared
 		result, _ = w.runner.Execute(run, prepared, Hooks{
 			Event: batch.add,
 			BeforeDispatch: func(dispatch Dispatch) error {
@@ -181,7 +202,7 @@ func (w *Worker) execute(ctx context.Context, claim Claim) error {
 	var finishErr error
 	for range 2 {
 		callCtx, cancel := context.WithTimeout(maintenance, writeTimeout)
-		finishErr = w.store.Finish(callCtx, claim, result)
+		finishErr = w.store.Finish(callCtx, finishClaim, result)
 		cancel()
 		if finishErr == nil {
 			break

@@ -8,13 +8,24 @@
 - Workspace 由可信配置绑定到一只专用、已启动的 Box。启用前确保旧 Harness 已停止，且 Box 不受旧调度器、休眠器或其他写入者操作。首版用新 Thread 创建流程，旧 JSONL 导入、版本切换、MCP、Cellbox 自动挂起和唤醒另行接入。Run 中断时由用户发一条新消息继续。
 - Session ID 就是 Thread ID。PostgreSQL 是已提交上下文、Run 状态和事件的事实来源。Box 是文件和执行回执的事实来源。运行过程中已发生的 Box 变更可能先于 Pi 上下文提交。
 
-## 数据与事务
+## 四张核心表
 
-- 沿用 `a8s_pi_workspaces`、`a8s_pi_bindings`、`a8s_pi_agent_versions`、`a8s_pi_sessions`、`a8s_pi_runs` 和 `a8s_pi_events`。Workspace 行记录当前占用的 Run、执行代数和最后事件序号。Run 固定 AgentVersion，记录输入、Worker、租约、执行截止时间和提交的上下文版本。
-- `SendMessage` 在一个事务内按 Session 和请求键幂等入队，固定 AgentVersion，追加 `run.accepted` 和用户消息事件。同一个键和输入返回原 Run，不同输入返回冲突。同一 Session 最多有一个排队、执行或待隔离的 Run。共享可写 Workspace 同一时刻只允许一轮持有写入资格。
+| 表 | 关键字段 | 职责 |
+| --- | --- | --- |
+| `a8s_pi_sessions` | `id`、`workspace_id`、`context_generation`、`context_revision`、`context_leaf_id`、`last_stream_seq` | Thread 身份、已提交上下文指针和流位置 |
+| `a8s_pi_runs` | `session_id`、`actor_id`、`request_key`、`input_text`、`agent_version_id`、`status`、`worker_id`、`lease_until`、`execution_epoch`、`committed_context_revision` | 用户提交、排队和执行状态。可信鉴权上下文提供 `actor_id` |
+| `a8s_pi_events` | `session_id`、`stream_seq`、`run_id`、`type`、`message_id`、`call_id`、`payload` | 长期事件和私有 Pi 原生条目。原生记录带 generation、revision、顺序和原始字节 |
+| `a8s_pi_event_chunks` | `session_id`、`stream_seq`、`run_id`、`message_id`、`delta`、`created_at` | 生成中的流式文本和短期重连补读 |
+
+沿用 `a8s_pi_workspaces`、`a8s_pi_bindings` 和 `a8s_pi_agent_versions`。Workspace 行记录当前占用的 Run、执行代数和最后事件序号。
+
+## 提交与恢复
+
+- `SendMessage` 在一个事务内按 Session 和请求键幂等入队，固定 AgentVersion，追加 `run.accepted` 和用户消息事件。重试的请求键、输入和可信 Actor 均匹配时返回原 Run，否则报冲突。同一 Session 最多有一个排队、执行或待隔离的 Run。共享可写 Workspace 同一时刻只允许一轮持有写入资格。
 - Worker 短事务领取时先锁 Workspace（`FOR UPDATE SKIP LOCKED`），按创建时间、Run ID 领取最早的排队 Run，递增执行代数。事务提交后才启动 Pi。所有业务写入检查持有者、Run、代数和 PG 时间的租约。通知可以加速领取，轮询负责兜底。
-- Pi 成功退出且工具已收尾时，在短事务中保存 Pi 原生 JSONL 和当前叶节点，递增 Session 上下文版本，记录 Run 终态并追加终态事件。失败、取消和未知结果保留公开事件及最后成功上下文。完成事务响应丢失后按 Run ID、代数和上下文版本核对，确认可重试时只重试完成事务。
-- 首版每个 Session 保存一份最新的完整原生快照，设置 32 MiB 上限。导入时用 Pi SDK 校验 Session 身份并选择提交时的叶节点，包含原生 branch、tool result 和 compaction 记录。确认跨 Worker 冷恢复后，可改为已提交记录增量加 generation 基线。失败半轮和用户界面分片不参与 Pi 恢复。
+- Pi 成功退出且工具已收尾时，比较本轮 JSONL 和最后已提交原生记录。前缀相同就追加新增字节，前缀变化就写入新 generation。单条存储记录上限 256 KiB，按顺序拼接的完整会话上限 32 MiB。
+- 完成事务同时追加私有原生记录、推进 Session generation、revision 和叶节点，设置 Run 的提交版本与终态，并追加终态事件。失败、取消和未知结果保留公开事件及最后成功上下文。完成事务响应丢失后按 Run ID、代数和上下文版本核对，确认可重试时只重试完成事务。
+- 冷 Worker 按当前 generation 有序读取已经纳入上下文的原生记录。Pi SDK 校验 Session 身份并选择提交时的叶节点，恢复原生 branch、tool result 和 compaction 记录。
 
 ## 租约、取消与工具回执
 
@@ -31,6 +42,7 @@
 
 ## 事件与验收
 
-- Workspace、Session、Run 使用同一 Workspace 级单调事件序号。写入事务在 Workspace 行锁内分配，按公开类型查询，继续使用签名 opaque 游标。持久化前合并相邻同一消息增量。首版保留聚合后的增量和最终消息，按已有 Connect 订阅回放。
-- 私有快照与工具下发意图不参与公开查询。公开投影通过现有 Platform 类型过滤。后续根据 WAL、存储量和重连成本引入短期 `event_chunks`、显式过期游标重同步，以及 PG `LISTEN/NOTIFY`；首版只依赖 PostgreSQL。
+- 两张事件表在同一 Workspace 行锁下，分配 Thread 的 `stream_seq` 和对外兼容的 Workspace 级 `id`。按已有 Connect 签名游标订阅，持久化前合并相邻同一消息的增量。
+- 回放优先返回已生成的最终消息。终态超过 10 分钟后，分批清理旧分片。合法的签名游标可从已清理分片的位置继续读。
+- 公开投影通过现有 Platform 类型过滤。Pi 原生条目和工具下发意图设为私有。首版通过 PostgreSQL 轮询事件和队列。
 - 验收覆盖幂等、两个 Worker 争领一个 Box、排队与执行中取消、租约和整轮超时、旧代数拒绝、工具下发前提交、完成事务断连、跨 Worker 恢复原生叶节点和 Box 文件、私有事件过滤、公开游标在重连时续读。故障恢复用坏掉的 Worker 和原始工具回执，确认占用无法靠时间自动解除。

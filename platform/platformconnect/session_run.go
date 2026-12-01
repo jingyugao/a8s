@@ -144,7 +144,11 @@ func (h *Handler) SendMessage(ctx context.Context, req *connect.Request[pb.SendM
 	if err != nil {
 		return nil, err
 	}
-	r, err := h.threads.SendMessage(ctx, platform.SendMessageRequest{Workspace: w, SessionID: m.SessionId, RequestKey: m.RequestKey, Text: m.Text})
+	input := platform.SendMessageRequest{Workspace: w, SessionID: m.SessionId, RequestKey: m.RequestKey, Text: m.Text}
+	if h.actorID != nil {
+		input.ActorID = h.actorID(ctx)
+	}
+	r, err := h.threads.SendMessage(ctx, input)
 	if err != nil {
 		return nil, mutationError(err)
 	}
