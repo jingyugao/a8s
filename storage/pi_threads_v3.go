@@ -61,15 +61,15 @@ func digestTextV3(text string) string {
 // --- workspace reads -------------------------------------------------------
 
 type v3Workspace struct {
-	workspaceKey                       int64
-	agentID, availableVersionID        string
-	status                             platform.WorkspaceStatus
-	desiredState                       platform.DesiredState
-	boxPower                           platform.BoxPower
-	versionUncertain                   bool
-	occupiedTurnKey                    int64
-	epoch                              int64
-	box                                platform.Binding
+	workspaceKey                int64
+	agentID, availableVersionID string
+	status                      platform.WorkspaceStatus
+	desiredState                platform.DesiredState
+	boxPower                    platform.BoxPower
+	versionUncertain            bool
+	occupiedTurnKey             int64
+	epoch                       int64
+	box                         platform.Binding
 }
 
 func (w v3Workspace) ready() bool {
@@ -330,16 +330,16 @@ execution_epoch,lease_until,deadline_at,committed_leaf_id
 FROM a8s_pi_turns WHERE workspace_key=$1`
 
 type v3Turn struct {
-	turnKey, threadKey                 int64
-	id, requestKey, agentVersionID     string
-	status                             platform.RunStatus
+	turnKey, threadKey                  int64
+	id, requestKey, agentVersionID      string
+	status                              platform.RunStatus
 	unresolved, cancelPending, localFin bool
-	created, updated                   time.Time
-	started, finished                  *time.Time
-	outcomeCode, worker                string
-	epoch                              int64
-	leaseUntil, deadline               *time.Time
-	committedLeaf                      *int64
+	created, updated                    time.Time
+	started, finished                   *time.Time
+	outcomeCode, worker                 string
+	epoch                               int64
+	leaseUntil, deadline                *time.Time
+	committedLeaf                       *int64
 }
 
 func scanV3Turn(row rowScanner) (v3Turn, error) {
@@ -371,7 +371,11 @@ func (s *PIThreadsV3) Claim(ctx context.Context, key platform.Key, workerID stri
 			return platform.ErrNotReady
 		}
 		claim = thread.ClaimV3{WorkerID: workerID, Epoch: w.epoch + 1, WorkspaceKey: w.workspaceKey, ThreadKey: t.threadKey, TurnKey: t.turnKey}
-		claim.Run = platform.Run{ID: t.id, Workspace: key, SessionID: "", RequestKey: t.requestKey,
+		var sessionID string
+		if err := tx.QueryRow(ctx, `SELECT id FROM a8s_pi_threads WHERE thread_key=$1`, t.threadKey).Scan(&sessionID); err != nil {
+			return err
+		}
+		claim.Run = platform.Run{ID: t.id, Workspace: key, SessionID: sessionID, RequestKey: t.requestKey,
 			AgentVersionID: t.agentVersionID, Status: platform.RunRunning, Box: w.box}
 		leaseMillis := min(lease.Milliseconds(), runTimeout.Milliseconds()+piRunCleanupGrace.Milliseconds())
 		var started time.Time

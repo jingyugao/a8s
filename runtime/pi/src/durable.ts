@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import type { BoxOptions, ToolDispatch } from './box.ts';
+import type { StructuredEntry } from './context-adapter.ts';
 import { Harness, type DurableResult } from './harness.ts';
 import type { SessionFactory } from './pi-session.ts';
 import { bad, bearer, Fault, id, localPath, object, origin, string, version, type Event, type Version } from './protocol.ts';
@@ -24,6 +25,19 @@ interface RunInput {
   stateDir: string;
   restoreLeaf?: string | null;
   recoveryNote?: string;
+  contextEntries?: StructuredEntry[];
+}
+
+function parseContextEntries(value: unknown): StructuredEntry[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw bad('contextEntries must be an array');
+  return value.map((item) => {
+    const e = object(item, 'context entry');
+    if (typeof e.role !== 'string' || typeof e.entryType !== 'string' || typeof e.content !== 'object' || e.content === null) {
+      throw bad('Invalid context entry');
+    }
+    return { role: e.role, entryType: e.entryType, content: e.content as Record<string, unknown> };
+  });
 }
 
 function runInput(input: unknown): RunInput {
@@ -54,6 +68,7 @@ function runInput(input: unknown): RunInput {
     stateDir: resolve(localPath(value.stateDir, 'stateDir')),
     restoreLeaf: value.restoreLeaf == null ? value.restoreLeaf : id(value.restoreLeaf, 'Pi leaf'),
     recoveryNote: value.recoveryNote === undefined ? undefined : string(value.recoveryNote, 'recoveryNote', 32 * 1024),
+    contextEntries: parseContextEntries(value.contextEntries),
   };
 }
 
@@ -197,12 +212,13 @@ export async function runDurablePipe(input: Readable, output: Writable, sessionF
   let result: DurableResult;
   try {
     const run = await channel.start;
-    const { workspaceId, contentRoot, stateDir: sessionRoot, box, restoreLeaf, recoveryNote } = run;
+    const { workspaceId, contentRoot, stateDir: sessionRoot, box, restoreLeaf, recoveryNote, contextEntries } = run;
     harness = new Harness({
       contentRoot, sessionRoot, sessionFactory, redact,
       durable: {
         restoreLeaf, recoveryNote, beforeDispatch: (dispatch) => channel.beforeDispatch(dispatch),
         onEvent: (event) => channel.event(event),
+        structured: contextEntries ? { contextEntries } : undefined,
       },
     });
     await harness.prepare({ workspaceId, contentRoot, sessionRoot, box });

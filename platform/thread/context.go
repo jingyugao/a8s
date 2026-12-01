@@ -45,6 +45,12 @@ type ResultV3 struct {
 	NewEntries []ContextEntry
 }
 
+// RunnerV3 runs one private Pi process per claimed turn, exchanging structured
+// context entries instead of an opaque JSONL snapshot.
+type RunnerV3 interface {
+	Execute(context.Context, ClaimV3, Hooks) (ResultV3, error)
+}
+
 // StoreV3 is the durable structured-context store. It mirrors Store's lifecycle
 // but deals in immutable structured entries instead of opaque JSONL snapshots.
 type StoreV3 interface {

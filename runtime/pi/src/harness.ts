@@ -1,10 +1,12 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
-import type { SessionManager, AgentSessionEvent } from '@earendil-works/pi-coding-agent';
+import { SessionManager, type AgentSessionEvent } from '@earendil-works/pi-coding-agent';
 import { boxFault, HttpBoxClient, type BoxOptions, type ToolDispatch, type ToolScope } from './box.ts';
+import { buildPiEntries, parsePiEntry, type StructuredEntry } from './context-adapter.ts';
 import { Journal, syncFile, type RunState } from './journal.ts';
 import { openManager, recoverLeaf, type SessionEngine, type SessionFactory } from './pi-session.ts';
+import { WORKSPACE_CWD } from './remote-tools.ts';
 import {
   active, bad, conflict, id, isNotFound, missing, sha256, unavailable,
   type Event, type Run, type RunStatus, type Version,
@@ -22,6 +24,9 @@ interface Options {
     recoveryNote?: string;
     beforeDispatch(dispatch: ToolDispatch): Promise<void>;
     onEvent(event: Event): void;
+    // Structured v3 mode: rebuild Pi input from these entries via inMemory and
+    // capture newly appended entries instead of reading a session file.
+    structured?: { contextEntries: StructuredEntry[] };
   };
 }
 
@@ -30,6 +35,7 @@ export interface DurableResult {
   code?: string;
   quiescent: boolean;
   leafId?: string | null;
+  newEntries?: StructuredEntry[];
 }
 
 interface Prepare {
@@ -65,6 +71,8 @@ type Execution = {
   toolsSettled?: () => void;
   messageId?: string;
   closed: boolean;
+  newEntries: StructuredEntry[];
+  baselineEntries: number;
 };
 
 type Workspace = {
@@ -274,6 +282,9 @@ export class Harness {
 
   private manager(ws: Workspace, slot: Slot) {
     const durable = this.options.durable;
+    if (durable?.structured) {
+      return slot.manager ??= SessionManager.inMemory(WORKSPACE_CWD, { id: slot.id }, buildPiEntries(durable.structured.contextEntries));
+    }
     return slot.manager ??= openManager(ws.sessionDir, slot.id, durable && { leafId: durable.restoreLeaf });
   }
 
@@ -335,7 +346,7 @@ export class Harness {
     const state = { run, fingerprint };
     this.saveRun(ws, state, 'run.accepted');
     const execution: Execution = {
-      state, version, prompting: false, cancelled: false, unknown: false, settled: false, abortedAtSettle: false, pendingTools: new Set(), closed: false,
+      state, version, prompting: false, cancelled: false, unknown: false, settled: false, abortedAtSettle: false, pendingTools: new Set(), closed: false, newEntries: [], baselineEntries: 0,
     };
     slot.run = execution;
     execution.task = new Promise<void>((done) => setImmediate(done))
@@ -353,18 +364,27 @@ export class Harness {
     this.start(input);
     const ws = this.prepared(input.workspaceId);
     const slot = this.slot(ws, input.sessionId);
+    const execution = slot.run!;
     const cancel = () => { this.cancel(input.runId); };
     signal.addEventListener('abort', cancel, { once: true });
-    try { await slot.run!.task; }
+    try { await execution.task; }
     finally { signal.removeEventListener('abort', cancel); }
 
     const run = this.get(input.runId);
     if (run.status === 'accepted' || run.status === 'running' || this.health().status === 'unavailable') {
       return { status: 'outcome_unknown', code: 'HARNESS_UNAVAILABLE', quiescent: false };
     }
+    const structured = this.options.durable?.structured;
+    let newEntries: StructuredEntry[] | undefined;
+    if (structured) {
+      // Regular message_end persistence appends without an entry_appended event.
+      // Slice from the pre-prompt baseline so session setup entries are excluded.
+      newEntries = this.manager(ws, slot).getEntries().slice(execution.baselineEntries).map(parsePiEntry);
+    }
     return {
       status: run.status, code: run.outcome?.code, quiescent: run.status !== 'outcome_unknown',
-      leafId: run.status === 'completed' ? this.manager(ws, slot).getLeafId() : undefined,
+      leafId: run.status === 'completed' && !structured ? this.manager(ws, slot).getLeafId() : undefined,
+      newEntries,
     };
   }
 
@@ -478,7 +498,8 @@ export class Harness {
       if (execution.cancelled) return;
       if (this.health().status === 'unavailable') throw new Error('Harness journal unavailable');
       const manager = this.manager(ws, slot);
-      syncFile(manager.getSessionFile()!);
+      const sessionFile = manager.getSessionFile();
+      if (sessionFile) syncFile(sessionFile);
       execution.state = this.transition(ws, { ...execution.state, leaf: manager.getLeafId() }, 'running');
       const engine = slot.engine!;
       unsubscribe = engine.subscribe((event) => {
@@ -495,6 +516,7 @@ export class Harness {
           if (!execution.pendingTools.size) execution.toolsSettled?.();
         }
       });
+      execution.baselineEntries = manager.getEntryCount();
       execution.prompting = true;
       await engine.prompt(text, () => {
         // Cancel can arrive during async Pi preflight, before abort() sees an active agent.
@@ -534,13 +556,14 @@ export class Harness {
         }
         else if (execution.cancelled) { status = 'cancelled'; code = 'CANCEL_REQUESTED'; }
         const leaf = execution.state.leaf;
-        if (leaf !== undefined) {
+        if (leaf !== undefined && !this.options.durable?.structured) {
           const manager = this.manager(ws, slot);
           if (status !== 'completed') {
             recoverLeaf(manager, leaf, runId);
             slot.engine?.refreshContext();
           }
-          syncFile(manager.getSessionFile()!);
+          const file = manager.getSessionFile();
+          if (file) syncFile(file);
         }
         execution.state = this.transition(ws, execution.state, status, code);
       } finally {
