@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import test from 'node:test';
 import type { ExtensionToolContext } from '@earendil-works/pi-coding-agent';
-import { HttpBoxClient, type ToolScope } from '../src/box.ts';
+import { BoxError, HttpBoxClient, type ToolScope } from '../src/box.ts';
 import { sha256 } from '../src/protocol.ts';
 import { createRemoteTools, WORKSPACE_CWD } from '../src/remote-tools.ts';
-import { BOX_TOKEN, fakeBox, materialize, roots, WS } from './fixture.ts';
+import { BOX_TOKEN, fakeBox, listen, materialize, roots, WS } from './fixture.ts';
 
 test('all seven Pi tools use Box; edit CAS, path checks and scoped requests', async (t) => {
   const box = await fakeBox(t);
@@ -87,4 +88,34 @@ test('execution disconnect queries original ID, and abort cancels only its execu
     ...scope, unknown: (id) => { unknownId = id; },
   }), /outcome is unknown/);
   assert.equal(unknownId, box.calls.filter((c) => c.path === '/v1/execute').at(-1)?.body.executionId);
+});
+
+test('only a known Box receipt-capacity rejection skips outcome lookup', async (t) => {
+  const paths: string[] = [];
+  let code = 'record_capacity';
+  const { endpoint } = await listen(t, createServer((req, res) => {
+    paths.push(req.url!);
+    if (req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ executionId: req.url!.split('/').at(-1), status: 'completed', exitCode: 0 }));
+      return;
+    }
+    res.writeHead(503, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { code } }));
+  }));
+  const { contentRoot } = await roots(t);
+  const client = new HttpBoxClient({ workspaceId: WS, endpoint, token: BOX_TOKEN });
+  const scope: ToolScope = {
+    runId: 'r1', sessionId: 's1', toolCallId: 't1', version: await materialize(contentRoot, 'v1'),
+    unknown: () => assert.fail('rejected execution was reported as unknown'),
+  };
+  await assert.rejects(client.execute({ command: 'true', cwd: WORKSPACE_CWD, onData() {} }, scope),
+    (error) => error instanceof BoxError && error.status === 503 && error.rejected);
+  assert.deepEqual(paths, ['/v1/execute']);
+
+  code = 'execution_store_unavailable';
+  assert.deepEqual(await client.execute({ command: 'true', cwd: WORKSPACE_CWD, onData() {} }, scope), { exitCode: 0 });
+  assert.equal(paths.length, 3);
+  assert.equal(paths[1], '/v1/execute');
+  assert.match(paths[2]!, /^\/v1\/executions\/a8s-pi-v1-/);
 });

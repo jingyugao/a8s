@@ -145,7 +145,8 @@ func (p *child) waitFor(duration time.Duration) bool {
 
 func (p *child) kill() {
 	_ = p.cmd.Process.Kill()
-	<-p.exited
+	// Bound the wait even when the kernel cannot reap the child promptly.
+	p.waitFor(pipeTimeout)
 }
 
 // watch sends cooperative cancellation and gives Pi time to stop and look up

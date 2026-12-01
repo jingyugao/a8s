@@ -13,6 +13,8 @@ import (
 	"github.com/jingyugao/a8s/platform/thread"
 )
 
+const piRunCleanupGrace = time.Minute
+
 func (s *PIThreads) Claim(ctx context.Context, key platform.Key, workerID string, lease, runTimeout time.Duration) (claim thread.Claim, err error) {
 	if key.Validate() != nil || platform.ValidateID(workerID) != nil || lease < time.Millisecond || runTimeout < time.Millisecond {
 		return claim, platform.ErrInvalid
@@ -42,12 +44,13 @@ WHERE (tenant_id,project_id,workspace_id,id)=($1,$2,$3,$4)`, append(args, r.Sess
 			Scan(&claim.ContextGeneration, &claim.ContextRevision); err != nil {
 			return err
 		}
+		leaseMillis := min(lease.Milliseconds(), runTimeout.Milliseconds()+piRunCleanupGrace.Milliseconds())
 		if err := tx.QueryRow(ctx, `UPDATE a8s_pi_runs
 SET status='running', worker_id=$5, execution_epoch=$6, started_at=statement_timestamp(), updated_at=statement_timestamp(),
     lease_until=statement_timestamp()+$7::bigint*interval '1 millisecond',
     deadline_at=statement_timestamp()+$8::bigint*interval '1 millisecond'
 WHERE (tenant_id,project_id,workspace_id,id)=($1,$2,$3,$4) RETURNING started_at`,
-			append(args, r.ID, claim.WorkerID, claim.Epoch, lease.Milliseconds(), runTimeout.Milliseconds())...).
+			append(args, r.ID, claim.WorkerID, claim.Epoch, leaseMillis, runTimeout.Milliseconds())...).
 			Scan(&claim.Run.StartedAt); err != nil {
 			return err
 		}
@@ -158,6 +161,15 @@ AND type IN ('box.dispatch','tool.completed','tool.outcome_unknown') ORDER BY id
 	return note + " Inspect current Workspace files and verify any relevant receipts before taking further action. Do not automatically replay previous tools or input.", nil
 }
 
+func (r durableRun) cleanupDeadline() time.Time {
+	// For a running Run, updated_at records the first cancellation when cancel_pending is set.
+	start := r.UpdatedAt
+	if r.deadline != nil && (!r.CancelPending || r.deadline.Before(start)) {
+		start = *r.deadline
+	}
+	return start.Add(piRunCleanupGrace)
+}
+
 func lockClaim(ctx context.Context, tx pgx.Tx, claim thread.Claim) (durableWorkspace, durableRun, time.Time, error) {
 	k := claim.Run.Workspace
 	w, err := readDurableWorkspace(ctx, tx, k, " FOR UPDATE OF w")
@@ -179,7 +191,7 @@ func lockClaim(ctx context.Context, tx pgx.Tx, claim thread.Claim) (durableWorks
 	if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&clock); err != nil {
 		return w, r, clock, err
 	}
-	if !clock.Before(*r.leaseUntil) {
+	if !clock.Before(*r.leaseUntil) || !clock.Before(r.cleanupDeadline()) {
 		return w, r, clock, thread.ErrLeaseLost
 	}
 	return w, r, clock, nil
@@ -195,9 +207,13 @@ func (s *PIThreads) Renew(ctx context.Context, claim thread.Claim, lease time.Du
 			return err
 		}
 		requested = r.CancelPending || r.deadline == nil || !clock.Before(*r.deadline)
+		leaseUntil := clock.Add(lease)
+		if cutoff := r.cleanupDeadline(); cutoff.Before(leaseUntil) {
+			leaseUntil = cutoff
+		}
 		_, err = tx.Exec(ctx, `UPDATE a8s_pi_runs SET lease_until=$5
 WHERE (tenant_id,project_id,workspace_id,id)=($1,$2,$3,$4)`,
-			append(workspaceArgs(w.Key), r.ID, clock.Add(lease))...)
+			append(workspaceArgs(w.Key), r.ID, leaseUntil)...)
 		return err
 	})
 	return requested, err
@@ -256,8 +272,12 @@ func (s *PIThreads) CancelRun(ctx context.Context, req platform.CancelRunRequest
 		case platform.RunRunning:
 			if !r.CancelPending {
 				result.CancelPending = true
-				return tx.QueryRow(ctx, `UPDATE a8s_pi_runs SET cancel_pending=true,updated_at=clock_timestamp()
-WHERE (tenant_id,project_id,workspace_id,id)=($1,$2,$3,$4) RETURNING updated_at`, args...).Scan(&result.UpdatedAt)
+				return tx.QueryRow(ctx, `UPDATE a8s_pi_runs
+SET cancel_pending=true, updated_at=statement_timestamp(),
+    lease_until=CASE WHEN lease_until IS NOT NULL THEN
+        LEAST(lease_until, LEAST(deadline_at, statement_timestamp())+$5::bigint*interval '1 millisecond') END
+WHERE (tenant_id,project_id,workspace_id,id)=($1,$2,$3,$4) RETURNING updated_at`,
+					append(args, piRunCleanupGrace.Milliseconds())...).Scan(&result.UpdatedAt)
 			}
 		}
 		return nil
@@ -363,8 +383,12 @@ func (s *PIThreads) Expire(ctx context.Context, key platform.Key) error {
 		if err != nil || w.occupiedRunID == "" || w.Status == platform.WorkspaceBlocked {
 			return err
 		}
+		// Also enforce the cutoff for leases written by an older Worker.
 		run, err := scanDurableRun(tx.QueryRow(ctx, runSelect+`
-AND id=$4 AND status='running' AND lease_until<=clock_timestamp()`, append(workspaceArgs(key), w.occupiedRunID)...), key)
+AND id=$4 AND status='running' AND LEAST(lease_until,
+    LEAST(COALESCE(deadline_at, updated_at), CASE WHEN cancel_pending THEN updated_at END)
+        +$5::bigint*interval '1 millisecond') <= clock_timestamp()`,
+			append(workspaceArgs(key), w.occupiedRunID, piRunCleanupGrace.Milliseconds())...), key)
 		if errors.Is(err, platform.ErrNotFound) {
 			return nil
 		}

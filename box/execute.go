@@ -41,16 +41,19 @@ type outputChunk struct {
 type receipt struct {
 	WorkspaceID string `json:"workspaceId"`
 	Fingerprint string `json:"fingerprint"`
+	// IssuedAt is present on time-scoped IDs admitted by Box with expiry support.
+	IssuedAt time.Time `json:"issuedAt,omitzero"`
 	executionStatus
 }
 
 type executions struct {
-	s       *Server
-	mu      sync.Mutex
-	closed  bool
-	items   map[string]*execution
-	slots   chan struct{}
-	workers sync.WaitGroup
+	s              *Server
+	mu             sync.Mutex
+	closed         bool
+	items          map[string]*execution
+	retiredThrough time.Time
+	slots          chan struct{}
+	workers        sync.WaitGroup
 }
 
 type execution struct {
@@ -69,6 +72,12 @@ func newExecutions(s *Server, slots chan struct{}) (*executions, error) {
 		return nil, errors.New("execution state directory unreadable or over capacity")
 	}
 	for _, name := range entries {
+		if name == executionWatermarkFile {
+			if err := m.loadWatermark(); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if strings.HasPrefix(name, ".a8s-tmp-") {
 			if err := unix.Unlinkat(int(s.state.Fd()), name, 0); err != nil {
 				return nil, errors.New("could not remove incomplete execution record")
@@ -88,6 +97,9 @@ func newExecutions(s *Server, slots chan struct{}) (*executions, error) {
 		var saved receipt
 		if err != nil || json.Unmarshal(data, &saved) != nil || saved.WorkspaceID != s.cfg.WorkspaceID || saved.ExecutionID != id || !validDigest.MatchString(saved.Fingerprint) || !validReceipt(saved.executionStatus, s.cfg.MaxOutputBytes) {
 			return nil, errors.New("invalid execution record or workspace mismatch")
+		}
+		if !saved.IssuedAt.IsZero() && !saved.IssuedAt.Equal(scopedExecutionTime(id)) {
+			return nil, errors.New("execution record issue time does not match its ID")
 		}
 		if saved.Status == "accepted" {
 			// The command may or may not have run. Never re-dispatch it.
@@ -194,8 +206,24 @@ func (m *executions) start(req executeRequest) (*execution, *apiError) {
 	if err := m.validateLimits(&req); err != nil {
 		return nil, err
 	}
+	now := time.Now().UTC()
+	issued := scopedExecutionTime(req.ExecutionID)
+	if !issued.IsZero() {
+		if !issued.After(m.retiredThrough) || !now.Before(issued.Add(executionIssueWindow)) {
+			return nil, executionExpired()
+		}
+		if issued.After(now.Add(executionIssueWindow)) {
+			return nil, failure(http.StatusBadRequest, "invalid_execution_time", "execution ID was issued too far in the future")
+		}
+	}
 	if len(m.items) >= m.s.cfg.MaxRecords {
-		return nil, failure(503, "record_capacity", "execution record capacity reached")
+		if err := m.reclaimReceipts(now); err != nil {
+			m.closed = true
+			return nil, failure(http.StatusServiceUnavailable, "execution_store_unavailable", "could not reclaim execution receipts")
+		}
+	}
+	if len(m.items) >= m.s.cfg.MaxRecords {
+		return nil, failure(http.StatusServiceUnavailable, "record_capacity", "execution record capacity reached before acceptance")
 	}
 	loc, e := m.s.locate(req.CWD, false)
 	if e != nil {
@@ -210,7 +238,7 @@ func (m *executions) start(req executeRequest) (*execution, *apiError) {
 		return nil, failure(429, "process_capacity", "managed process capacity reached")
 	}
 	x := &execution{
-		receipt: receipt{WorkspaceID: m.s.cfg.WorkspaceID, Fingerprint: fingerprint,
+		receipt: receipt{WorkspaceID: m.s.cfg.WorkspaceID, Fingerprint: fingerprint, IssuedAt: issued,
 			executionStatus: executionStatus{ExecutionID: req.ExecutionID, Status: "accepted", AcceptedAt: time.Now().UTC(), Output: []outputChunk{}}},
 		changed: make(chan struct{}), stop: make(chan struct{}),
 	}
@@ -308,10 +336,16 @@ func (c capture) Write(p []byte) (int, error) {
 	return len(p), nil // drain beyond the retained cap
 }
 
-func (m *executions) get(id string) *execution {
+func (m *executions) get(id string) (*execution, *apiError) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.items[id]
+	if x := m.items[id]; x != nil {
+		return x, nil
+	}
+	if issued := scopedExecutionTime(id); !issued.IsZero() && !issued.After(m.retiredThrough) {
+		return nil, executionExpired()
+	}
+	return nil, failure(http.StatusNotFound, "execution_not_found", "execution not found")
 }
 
 func (m *executions) close() {
@@ -340,9 +374,9 @@ func (s *Server) lookupExecution(w http.ResponseWriter, r *http.Request, cancel 
 		respond(w, nil, failure(400, "invalid_execution", "invalid executionId"))
 		return
 	}
-	x := s.exec.get(id)
-	if x == nil {
-		respond(w, nil, failure(404, "execution_not_found", "execution not found"))
+	x, e := s.exec.get(id)
+	if e != nil {
+		respond(w, nil, e)
 		return
 	}
 	if cancel {

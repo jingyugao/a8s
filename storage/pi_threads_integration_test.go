@@ -201,8 +201,15 @@ func TestPiThreadsPostgres(t *testing.T) {
 	}
 
 	second := send(nextStore, sessionA, "second", "write a file")
-	next, err := nextStore.Claim(ctx, key, nextWorker, 2*time.Second, runTimeout)
+	const longLease = 10 * time.Minute
+	next, err := nextStore.Claim(ctx, key, nextWorker, longLease, runTimeout)
 	must(t, err)
+	secondArgs := append(workspaceArgs(key), second.ID)
+	stored, err = scanDurableRun(a.pool.QueryRow(ctx, runSelect+" AND id=$4", secondArgs...), key)
+	must(t, err)
+	if stored.leaseUntil == nil || !stored.leaseUntil.Equal(next.Run.StartedAt.Add(runTimeout+piRunCleanupGrace)) {
+		t.Fatalf("initial lease exceeded the cleanup deadline: %v", stored.leaseUntil)
+	}
 	next, err = nextStore.Prepare(ctx, next)
 	must(t, err)
 	if next.Run.ID != second.ID || next.WorkerID == claim.WorkerID || next.ContextRevision != 1 || next.ContextGeneration != 1 ||
@@ -212,21 +219,31 @@ func TestPiThreadsPostgres(t *testing.T) {
 	must(t, nextStore.BeforeDispatch(ctx, next, dispatch))
 	must(t, nextStore.Append(ctx, next, []thread.Event{{Kind: "message.delta",
 		Payload: json.RawMessage(`{"messageId":"partial","text":"partial output before Worker loss"}`)}}))
-	_, err = a.CancelRun(ctx, platform.CancelRunRequest{Workspace: key, RunID: second.ID, RequestKey: "running-cancel"})
+	cancelReq := platform.CancelRunRequest{Workspace: key, RunID: second.ID, RequestKey: "running-cancel"}
+	cancelAck, err := a.CancelRun(ctx, cancelReq)
 	must(t, err)
 	wantThreadError(t, nextStore.BeforeDispatch(ctx, next, dispatch), platform.ErrNotReady)
-	requested, err = nextStore.Renew(ctx, next, 150*time.Millisecond)
+	requested, err = nextStore.Renew(ctx, next, longLease)
 	must(t, err)
 	if !requested {
 		t.Fatal("running cancellation not visible to the owner")
 	}
-	timer := time.NewTimer(200 * time.Millisecond)
-	select {
-	case <-timer.C:
-	case <-ctx.Done():
-		timer.Stop()
-		t.Fatal("verification interrupted")
+	replayCancel, err := a.CancelRun(ctx, cancelReq)
+	must(t, err)
+	stored, err = scanDurableRun(a.pool.QueryRow(ctx, runSelect+" AND id=$4", secondArgs...), key)
+	must(t, err)
+	if !cancelAck.UpdatedAt.Equal(replayCancel.UpdatedAt) || stored.leaseUntil == nil ||
+		!stored.leaseUntil.Equal(cancelAck.UpdatedAt.Add(piRunCleanupGrace)) {
+		t.Fatalf("cancel replay or renewal postponed the cleanup deadline: %v", stored.leaseUntil)
 	}
+	// Model a cancellation past its deadline with a lease renewed by an older Worker.
+	_, err = a.pool.Exec(ctx, `UPDATE a8s_pi_runs
+SET updated_at=clock_timestamp()-2*$5::bigint*interval '1 millisecond', lease_until=clock_timestamp()+interval '10 minutes'
+WHERE (tenant_id,project_id,workspace_id,id)=($1,$2,$3,$4)`, append(secondArgs, piRunCleanupGrace.Milliseconds())...)
+	must(t, err)
+	_, err = nextStore.Renew(ctx, next, longLease)
+	wantThreadError(t, err, thread.ErrLeaseLost)
+	wantThreadError(t, nextStore.Finish(ctx, next, thread.Result{Status: platform.RunCancelled, Quiescent: true}), thread.ErrLeaseLost)
 	must(t, a.Expire(ctx, key))
 	unknown, err := a.GetRun(ctx, key, second.ID)
 	must(t, err)

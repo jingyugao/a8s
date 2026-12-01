@@ -32,6 +32,9 @@ type Config struct {
 	MaxSearchBytes, MaxVersionBytes                  int64
 	MaxTimeout                                       time.Duration
 	MaxProcesses, MaxRecords, MaxEntries, MaxResults int
+	// ReceiptRetention is the minimum time to keep a terminal, time-scoped receipt.
+	// A zero duration retains these receipts indefinitely.
+	ReceiptRetention time.Duration
 	// ExecEnv lists request-supplied env keys. Nothing is inherited from Box.
 	ExecEnv []string
 	// ChildIdentity optionally drops privileges for shell and MCP children.
@@ -46,7 +49,8 @@ func DefaultConfig() Config {
 		MaxRequestBytes: 12 << 20, MaxFileBytes: 8 << 20, MaxOutputBytes: 1 << 20,
 		MaxSearchBytes: 32 << 20, MaxVersionBytes: 128 << 20,
 		MaxTimeout: 10 * time.Minute, MaxProcesses: 8, MaxRecords: 1024,
-		MaxEntries: 10000, MaxResults: 1000,
+		ReceiptRetention: 24 * time.Hour,
+		MaxEntries:       10000, MaxResults: 1000,
 		ExecEnv: []string{"LANG", "LC_ALL", "TERM", "TZ", "CI"},
 	}
 }
@@ -64,7 +68,7 @@ func (c Config) validate() error {
 			return errors.New("byte limits must be between 1 and 1 GiB")
 		}
 	}
-	if c.MaxTimeout < time.Second || c.MaxTimeout > 24*time.Hour || c.MaxTimeout%time.Second != 0 || c.MaxProcesses < 1 || c.MaxProcesses > 256 ||
+	if c.MaxTimeout < time.Second || c.MaxTimeout > 24*time.Hour || c.MaxTimeout%time.Second != 0 || c.ReceiptRetention < 0 || c.MaxProcesses < 1 || c.MaxProcesses > 256 ||
 		c.MaxRecords < 1 || c.MaxRecords > 100000 || c.MaxEntries < 1 || c.MaxEntries > 100000 ||
 		c.MaxResults < 1 || c.MaxResults > 10000 {
 		return errors.New("invalid timeout or count limit")

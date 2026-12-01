@@ -132,3 +132,63 @@ func TestStopDoesNotAuthorizeMoreTools(t *testing.T) {
 		})
 	}
 }
+
+type expiryStore struct {
+	testStore
+	claimed   bool
+	cleaning  <-chan struct{}
+	reconcile chan struct{}
+}
+
+func (s *expiryStore) Claim(context.Context, platform.Key, string, time.Duration, time.Duration) (Claim, error) {
+	if s.claimed {
+		return Claim{}, platform.ErrNotFound
+	}
+	s.claimed = true
+	return Claim{}, nil
+}
+
+func (s *expiryStore) Expire(context.Context, platform.Key) error {
+	select {
+	case <-s.cleaning:
+		select {
+		case s.reconcile <- struct{}{}:
+		default:
+		}
+	default:
+	}
+	return nil
+}
+
+func (s *expiryStore) PruneChunks(context.Context, platform.Key) error { return nil }
+
+func TestWorkerChecksExpiryWhileRunnerIsStuckInCleanup(t *testing.T) {
+	cleaning, release := make(chan struct{}), make(chan struct{})
+	db := &expiryStore{
+		testStore: testStore{confirmed: true, renew: func() (bool, error) { return true, nil }},
+		cleaning:  cleaning, reconcile: make(chan struct{}, 1),
+	}
+	runner := runFunc(func(ctx context.Context, _ Claim, _ Hooks) (Result, error) {
+		<-ctx.Done()
+		close(cleaning)
+		<-release
+		return Result{Status: platform.RunOutcomeUnknown}, nil
+	})
+	w := testWorker(t, db, runner, time.Minute)
+	w.cfg.PollInterval = 5 * time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	done := make(chan error, 1)
+	go func() { done <- w.Serve(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		close(release)
+		if err := <-done; !errors.Is(err, ctx.Err()) {
+			t.Errorf("Worker.Serve returned %v", err)
+		}
+	})
+	select {
+	case <-db.reconcile:
+	case <-ctx.Done():
+		t.Fatal("Worker did not check expiry while its Runner was stuck")
+	}
+}

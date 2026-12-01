@@ -132,7 +132,7 @@ printf 'stream finished\\n'`, timeout: 20 }),
     const streaming = list.some((event) => event.type === 'tool.output' && String(event.payload.text).includes(marker));
     if (submitted && streaming) {
       const id = submitted.payload.executionId;
-      assert(typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id), 'Bash submission must include its execution UUID');
+      assert(typeof id === 'string' && /^a8s-pi-v1-\d{13}-[a-f0-9-]{36}$/.test(id), 'Bash submission must include its time-scoped execution ID');
       const execution = await lookup(id);
       assert.equal(execution.executionId, id);
       assert.equal(execution.status, 'running');

@@ -92,8 +92,17 @@ results may be incomplete. No implicit `.gitignore` handling.
   GET for the terminal snapshot. Disconnect does not cancel. Box persists the
   terminal snapshot with retained output; live output is not crash-durable.
   After restart an unfinished acceptance becomes `outcome_unknown`. No saved
-  command is automatically relaunched. The store rejects new IDs at capacity;
-  it does not silently expire idempotency keys.
+  command is automatically relaunched. A full store returns `503 record_capacity`
+  before accepting a new ID.
+- Pi uses time-scoped IDs of the form `a8s-pi-v1-<Unix milliseconds>-<UUIDv4>`.
+  Box accepts a new time-scoped ID within five minutes of its issue time. At
+  capacity it can reclaim a known terminal receipt after the admission window
+  and `--receipt-retention` time since completion have both elapsed. Retention
+  defaults to 24 hours. Set it to `0` to keep these receipts indefinitely.
+  Existing opaque receipts and `outcome_unknown` receipts are retained.
+  Box persists the cutoff before removing a receipt. A retired ID returns
+  `410 execution_expired` even after restart or a backwards clock adjustment.
+  Keep the watermark with the rest of the Box state directory.
 - Only allowlisted request env keys pass to the shell, plus fixed `PATH` and
   `HOME`. The bearer and ambient environment are not inherited. Logs and error
   bodies do not include request content. Command output is not a secret filter.

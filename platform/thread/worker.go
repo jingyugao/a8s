@@ -59,32 +59,18 @@ func NewWorker(store Store, runner Runner, cfg Config) (*Worker, error) {
 // Serve polls its provisioned Workspace. A polling failure only delays work;
 // an ambiguous claim can expire in storage but never causes a local dispatch.
 func (w *Worker) Serve(ctx context.Context) error {
-	var prune sync.WaitGroup
-	prune.Go(func() {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for ctx.Err() == nil {
-			callCtx, cancel := context.WithTimeout(ctx, writeTimeout)
-			err := w.store.PruneChunks(callCtx, w.cfg.Workspace)
-			cancel()
-			if err != nil && ctx.Err() == nil {
-				slog.Warn("Pi Worker chunk cleanup failed", "worker_id", w.cfg.ID)
-			}
-			select {
-			case <-ticker.C:
-			case <-ctx.Done():
-				return
-			}
-		}
+	var maintenance sync.WaitGroup
+	// A blocked Runner must leave lease expiry available to this Worker.
+	maintenance.Go(func() {
+		w.maintain(ctx, w.cfg.PollInterval, w.store.Expire, "Pi Worker lease expiry check failed")
 	})
-	defer prune.Wait()
+	maintenance.Go(func() {
+		w.maintain(ctx, time.Minute, w.store.PruneChunks, "Pi Worker chunk cleanup failed")
+	})
+	defer maintenance.Wait()
 	for ctx.Err() == nil {
 		callCtx, cancel := context.WithTimeout(ctx, writeTimeout)
-		err := w.store.Expire(callCtx, w.cfg.Workspace)
-		var claim Claim
-		if err == nil {
-			claim, err = w.store.Claim(callCtx, w.cfg.Workspace, w.cfg.ID, w.cfg.Lease, w.cfg.RunTimeout)
-		}
+		claim, err := w.store.Claim(callCtx, w.cfg.Workspace, w.cfg.ID, w.cfg.Lease, w.cfg.RunTimeout)
 		cancel()
 		switch {
 		case err == nil:
@@ -107,6 +93,24 @@ func (w *Worker) Serve(ctx context.Context) error {
 	return ctx.Err()
 }
 
+func (w *Worker) maintain(ctx context.Context, interval time.Duration, task func(context.Context, platform.Key) error, message string) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		callCtx, cancel := context.WithTimeout(ctx, writeTimeout)
+		err := task(callCtx, w.cfg.Workspace)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			slog.Warn(message, "worker_id", w.cfg.ID)
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
 func (w *Worker) execute(ctx context.Context, claim Claim) error {
 	// Preserve the lease while a cancelled child reconciles accepted Box work.
 	// Store operations are bounded even during host shutdown.
@@ -127,6 +131,9 @@ func (w *Worker) execute(ctx context.Context, claim Claim) error {
 			cancel()
 			if err != nil {
 				abort(ErrLeaseLost)
+				if errors.Is(err, ErrLeaseLost) {
+					return
+				}
 			} else if requested {
 				abort(errCancelled)
 			}

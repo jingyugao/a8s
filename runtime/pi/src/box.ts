@@ -131,14 +131,15 @@ export class HttpBoxClient {
       body: body === undefined ? undefined : JSON.stringify(body), redirect: 'error',
     });
     if (!response.ok) {
-      // Only a structured Box 4xx is evidence of a rejection. A proxy's error page is not.
+      // Box reports record_capacity before it accepts an execution. Other 503s can be ambiguous.
+      const mayBeCapacityRejection = path === '/v1/execute' && response.status === 503;
       let rejected = false;
-      if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+      if (mayBeCapacityRejection || (response.status >= 400 && response.status < 500 && response.status !== 408)) {
         try {
           const data: Buffer[] = [];
           for await (const chunk of chunks(response, 8192)) data.push(chunk);
           const error = wireObject(wireObject(JSON.parse(Buffer.concat(data).toString('utf8'))).error);
-          rejected = typeof error.code === 'string' && !!error.code;
+          rejected = mayBeCapacityRejection ? error.code === 'record_capacity' : typeof error.code === 'string' && !!error.code;
         } catch { /* Treat the result as unconfirmed. */ }
       } else {
         await response.body?.cancel().catch(() => {});
@@ -212,7 +213,7 @@ export class HttpBoxClient {
     if (!Number.isFinite(timeout) || timeout < 1 || timeout > 600) throw new Error('Invalid Box timeout (1–600 seconds)');
     const timeoutSeconds = Math.ceil(timeout);
     if (input.signal?.aborted) throw new Error('aborted');
-    const executionId = randomUUID();
+    const executionId = `a8s-pi-v1-${Date.now()}-${randomUUID()}`;
     const key = sha256(JSON.stringify([this.options.workspaceId, scope.runId, scope.toolCallId, executionId]));
     if (scope.beforeDispatch) {
       await scope.beforeDispatch({ id: executionId, toolCallId: scope.toolCallId, kind: 'execute', timeoutSeconds });

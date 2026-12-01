@@ -53,6 +53,10 @@ of every migrated Session before dropping the old snapshot column.
 
 ## Confirming isolation
 
+PostgreSQL caps each lease at one minute after the earlier of the Run deadline
+or the first cancellation request. This gives the Worker time to reconcile Box
+operations. Lease expiry checks continue while its Pi child is cleaning up.
+
 After a lost Worker, the expired Run holds the Workspace in `BLOCKED`.
 A trusted operator first confirms that the old Worker and all Box mutations
 it dispatched have stopped or are safely isolated. Then run

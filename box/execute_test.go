@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -134,7 +135,8 @@ func TestInterruptedReceiptNeverRelaunched(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved := receipt{cfg.WorkspaceID, fingerprint, executionStatus{ExecutionID: input.ExecutionID, Status: "accepted", AcceptedAt: time.Now().UTC(), Output: []outputChunk{}}}
+	saved := receipt{WorkspaceID: cfg.WorkspaceID, Fingerprint: fingerprint,
+		executionStatus: executionStatus{ExecutionID: input.ExecutionID, Status: "accepted", AcceptedAt: time.Now().UTC(), Output: []outputChunk{}}}
 	data, err2 := json.Marshal(saved)
 	if err2 != nil {
 		t.Fatal(err2)
@@ -152,6 +154,77 @@ func TestInterruptedReceiptNeverRelaunched(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cfg.WorkRoot, "reran")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("interrupted request was executed: %v", err)
 	}
+}
+
+func TestReclaimTimeScopedReceiptsAtCapacity(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.MaxRecords = 4
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	issued := now.Add(-2 * cfg.ReceiptRetention)
+	completed := issued.Add(time.Second)
+	timedID := func(at time.Time, n int) string {
+		return fmt.Sprintf("a8s-pi-v1-%d-00000000-0000-4000-8000-%012d", at.UnixMilli(), n)
+	}
+	old := executeRequest{ExecutionID: timedID(issued, 1), Command: "printf old >> count"}
+	legacyID, unknownID, recentID := timedID(issued, 2), timedID(issued, 3), timedID(issued, 4)
+	for _, fixture := range []struct {
+		id, status           string
+		issuedAt, finishedAt time.Time
+	}{
+		{old.ExecutionID, "completed", issued, completed},
+		{legacyID, "completed", time.Time{}, completed},
+		{unknownID, "outcome_unknown", issued, completed},
+		{recentID, "completed", issued, now},
+	} {
+		input := executeRequest{ExecutionID: fixture.id, Command: old.Command}
+		fingerprint, e := fingerprintRequest(&input)
+		if e != nil {
+			t.Fatal(e)
+		}
+		r := receipt{WorkspaceID: cfg.WorkspaceID, Fingerprint: fingerprint, IssuedAt: fixture.issuedAt,
+			executionStatus: executionStatus{ExecutionID: fixture.id, Status: fixture.status, AcceptedAt: issued, CompletedAt: &fixture.finishedAt}}
+		data, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(t, filepath.Join(cfg.StateRoot, fixture.id+".json"), string(data))
+	}
+
+	s := newTestBox(t, cfg)
+	call(t, s, "POST", "/v1/execute", old, http.StatusOK) // retained IDs still replay after their admission window
+	fresh := executeRequest{ExecutionID: timedID(now, 5), Command: "printf new >> count"}
+	call(t, s, "POST", "/v1/execute", fresh, http.StatusOK)
+	if _, err := os.Stat(filepath.Join(cfg.StateRoot, old.ExecutionID+".json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old receipt still on disk: %v", err)
+	}
+	s.Close()
+	s = newTestBox(t, cfg)
+	if !s.exec.retiredThrough.Equal(issued) {
+		t.Fatalf("restart lost retirement watermark: %s", s.exec.retiredThrough)
+	}
+	call(t, s, "GET", "/v1/executions/"+old.ExecutionID, nil, http.StatusGone)
+	call(t, s, "POST", "/v1/execute", old, http.StatusGone)
+	call(t, s, "GET", "/v1/executions/"+legacyID, nil, http.StatusOK)
+	call(t, s, "GET", "/v1/executions/"+unknownID, nil, http.StatusOK)
+	call(t, s, "GET", "/v1/executions/"+recentID, nil, http.StatusOK)
+	call(t, s, "POST", "/v1/execute", fresh, http.StatusOK)
+	if got, err := os.ReadFile(filepath.Join(cfg.WorkRoot, "count")); err != nil || string(got) != "new" {
+		t.Fatalf("unexpected command executions: %q %v", got, err)
+	}
+}
+
+func TestExecutionWatermarkRejectsIDsWithinClockWindow(t *testing.T) {
+	cfg := testConfig(t)
+	issued := time.Now().UTC().Truncate(time.Millisecond)
+	// Simulate starting after the wall clock moved back into a retired ID's admission window.
+	data, err := json.Marshal(executionWatermark{WorkspaceID: cfg.WorkspaceID, RetiredThrough: issued})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(cfg.StateRoot, executionWatermarkFile), string(data))
+	s := newTestBox(t, cfg)
+	id := fmt.Sprintf("a8s-pi-v1-%d-00000000-0000-4000-8000-000000000001", issued.UnixMilli())
+	call(t, s, "POST", "/v1/execute", executeRequest{ExecutionID: id, Command: "true"}, http.StatusGone)
 }
 
 func beginStream(t *testing.T, s *Server, ctx context.Context, input executeRequest) *http.Response {
