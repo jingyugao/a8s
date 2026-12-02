@@ -13,11 +13,21 @@ import (
 
 // startEmbeddedPG boots a disposable local PostgreSQL for v3 integration tests.
 // Like the existing PG suite, it is opt-in (A8S_PI_EMBEDDED_PG=1) so the routine
-// suite stays database-free. It skips rather than fails when PG cannot run.
+// suite stays database-free. When A8S_PI_V3_DATABASE_URL is set it instead uses
+// that external database (schema pre-applied by the operator), e.g. a k3s PG
+// reached over port-forward.
 func startEmbeddedPG(t *testing.T) *pgxpool.Pool {
 	t.Helper()
+	if dsn := os.Getenv("A8S_PI_V3_DATABASE_URL"); dsn != "" {
+		pool, err := pgxpool.New(context.Background(), dsn)
+		if err != nil {
+			t.Fatalf("connect external: %v", err)
+		}
+		t.Cleanup(pool.Close)
+		return pool
+	}
 	if os.Getenv("A8S_PI_EMBEDDED_PG") != "1" {
-		t.Skip("set A8S_PI_EMBEDDED_PG=1 to run embedded PostgreSQL integration tests")
+		t.Skip("set A8S_PI_EMBEDDED_PG=1 or A8S_PI_V3_DATABASE_URL to run PostgreSQL integration tests")
 	}
 	port := uint32(55432)
 	cfg := embeddedpostgres.DefaultConfig().
@@ -43,6 +53,9 @@ func startEmbeddedPG(t *testing.T) *pgxpool.Pool {
 
 func applyV3Schema(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
+	if os.Getenv("A8S_PI_V3_DATABASE_URL") != "" {
+		return // external database is provisioned once by the operator script
+	}
 	raw, err := os.ReadFile("pi_threads_v3.sql")
 	if err != nil {
 		t.Fatalf("read schema: %v", err)
